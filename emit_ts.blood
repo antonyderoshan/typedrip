@@ -1,0 +1,168 @@
+/// Prints a `Module` as TypeScript declarations.
+namespace typedrip
+
+/// TypeScript source for `m`: one export per `Decl`, in order, then an alias for the root if it needs one.
+///
+/// An object that never had a key becomes `Record<string, never>`, because
+/// TypeScript's empty interface accepts almost any value.
+pub fn emit_ts(m: Module) -> str {
+    let out = ""
+    let alias = match m.root {
+        .Ref(name) => name != m.root_name,
+        _ => true,
+    }
+    // A declaration called `Record` hides the built-in one.
+    let shadowed = alias && m.root_name == "Record"
+    for d in m.decls {
+        if d.name == "Record" { shadowed = true }
+    }
+    for i in 0..m.decls.len() {
+        if i > 0 { out.push("\n") }
+        ts_decl(mut out, m.decls[i], shadowed)
+    }
+    if alias {
+        if m.decls.len() > 0 { out.push("\n") }
+        out.push("export type ")
+        out.push(m.root_name)
+        out.push(" = ")
+        ts_type(mut out, m.root, shadowed)
+        out.push(";\n")
+    }
+    out
+}
+
+priv fn ts_decl(mut out: str, d: Decl, shadowed: bool) {
+    if d.fields.is_empty() {
+        out.push("export type ")
+        out.push(d.name)
+        out.push(if shadowed { " = { [key: string]: never };\n" } else { " = Record<string, never>;\n" })
+        return
+    }
+    out.push("export interface ")
+    out.push(d.name)
+    out.push(" {\n")
+    for f in d.fields {
+        out.push("  ")
+        if ts_is_ident(f.key) { out.push(f.key) } else { ts_quote(mut out, f.key) }
+        out.push(if f.optional { "?: " } else { ": " })
+        ts_type(mut out, f.ty, shadowed)
+        out.push(";\n")
+    }
+    out.push("}\n")
+}
+
+priv fn ts_type(mut out: str, t: Ty, shadowed: bool) {
+    match t {
+        .Any => out.push("unknown"),
+        .Bool => out.push("boolean"),
+        .Int | .Float => out.push("number"),
+        .Str => out.push("string"),
+        .List(of) => {
+            let group = of is .Nullable(_) | .Union(_)
+            if group { out.push("(") }
+            ts_type(mut out, of, shadowed)
+            out.push(if group { ")[]" } else { "[]" })
+        }
+        .Dict(of) => {
+            out.push(if shadowed { "{ [key: string]: " } else { "Record<string, " })
+            ts_type(mut out, of, shadowed)
+            out.push(if shadowed { " }" } else { ">" })
+        }
+        .Nullable(of) => {
+            ts_type(mut out, of, shadowed)
+            out.push(" | null")
+        }
+        .Ref(name) => out.push(name),
+        .Union(of) => {
+            for i in 0..of.len() {
+                if i > 0 { out.push(" | ") }
+                ts_type(mut out, of[i], shadowed)
+            }
+        }
+    }
+}
+
+/// Whether `key` can be a property name without quotes. Reserved words can.
+priv fn ts_is_ident(key: str) -> bool {
+    let b: [u8] = key
+    if b.is_empty() || (b[0] >= '0' && b[0] <= '9') { return false }
+    let i: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        if c < 128 {
+            let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '$'
+            if !ok { return false }
+            i += 1
+        } else {
+            let d = std.text.decode_char(key, i)
+            if !ts_is_letter(d.c) { return false }
+            i += d.len
+        }
+    }
+    true
+}
+
+/// Non-ASCII letters that every TypeScript target allows anywhere in an identifier.
+/// `Alphabetic` alone also has combining marks and symbols, so this keeps to blocks
+/// of plain letters. Keys with other characters are quoted, which is always valid.
+priv fn ts_is_letter(c: std.text.Char) -> bool {
+    let u: u32 = c
+    let block = (u >= 0xAA && u <= 0x2C1) || (u >= 0x370 && u <= 0x556) || (u >= 0x561 && u <= 0x587)
+        || (u >= 0x5D0 && u <= 0x5EA) || (u >= 0x620 && u <= 0x64A) || (u >= 0x671 && u <= 0x6D3)
+        || (u >= 0x904 && u <= 0x939) || (u >= 0xE01 && u <= 0xE30) || (u >= 0x10A0 && u <= 0x10FF)
+        || (u >= 0x1E00 && u <= 0x1FFF) || (u >= 0x3041 && u <= 0x3096) || (u >= 0x30A1 && u <= 0x30FE)
+        || (u >= 0x3400 && u <= 0x4DB5) || (u >= 0x4E00 && u <= 0x9FA5) || (u >= 0xAC00 && u <= 0xD7A3)
+    block && std.text.is_alphabetic(c)
+}
+
+/// Appends `s` as a double-quoted literal. Escapes control characters, line and
+/// paragraph separators, and the bidirectional controls that can disguise source code.
+priv fn ts_quote(mut out: str, s: str) {
+    let b: [u8] = s
+    let from: u64 = 0
+    let i: u64 = 0
+    out.push("\"")
+    while i < b.len() {
+        let c = b[i]
+        let len: u64 = 1
+        let code: u32 = 0
+        let escape = c < 32 || c == '"' || c == '\\' || c == 127
+        if escape {
+            code = c.to_u32()
+        } else if c >= 128 {
+            let d = std.text.decode_char(s, i)
+            len = d.len
+            let u: u32 = d.c
+            code = u
+            escape = code < 0xA0 || (code >= 0x2028 && code <= 0x202E) || (code >= 0x2066 && code <= 0x2069)
+        }
+        if escape {
+            out.push(s[from..i])
+            ts_escape(mut out, code)
+            from = i + len
+        }
+        i += len
+    }
+    out.push(s[from..b.len()])
+    out.push("\"")
+}
+
+priv fn ts_escape(mut out: str, code: u32) {
+    match code {
+        8 => out.push("\\b"),
+        9 => out.push("\\t"),
+        10 => out.push("\\n"),
+        12 => out.push("\\f"),
+        13 => out.push("\\r"),
+        34 => out.push("\\\""),
+        92 => out.push("\\\\"),
+        _ => {
+            let hex = "0123456789abcdef"
+            out.push("\\u")
+            for shift in [12u32, 8, 4, 0] {
+                let at = ((code >> shift) & 15).to_u64()
+                out.push(hex[at..at + 1])
+            }
+        }
+    }
+}

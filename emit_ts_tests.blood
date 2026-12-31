@@ -1,0 +1,87 @@
+/// Tests for the TypeScript emitter.
+namespace typedrip
+
+priv fn ts_root(root: Ty) -> str { emit_ts(Module { root_name: "Root", root: root.clone(), decls: [] }) }
+
+priv fn ts_key(key: str) -> str {
+    let out = ""
+    if ts_is_ident(key) { out.push(key) } else { ts_quote(mut out, key) }
+    out
+}
+
+test "ts sample module" {
+    let want = r#"export interface User {
+  id: number;
+  fullName: string;
+  score: number | null;
+  nick?: string;
+  bio?: string | null;
+  tags: string[];
+  address: Address;
+  ref: number | string;
+  counts: Record<string, number>;
+  extra: unknown;
+  type: string;
+  class: boolean;
+  "@odd key\"\\": string;
+  "2fa": boolean;
+  ""?: number;
+  user_id: number;
+  userId: number;
+  日本?: string;
+}
+
+export interface Address {
+  zip: string;
+}
+
+export type Empty = Record<string, never>;
+
+export type Root = User[];
+"#
+    std.test.assert_eq("sample", emit_ts(sample_module()), want)
+}
+
+test "ts roots" {
+    assert ts_root(.Str) == "export type Root = string;\n"
+    assert ts_root(.Any) == "export type Root = unknown;\n"
+    let m = Module {
+        root_name: "Root",
+        root: .Ref("Root"),
+        decls: [Decl { name: "Root", fields: [Field { key: "a", ty: .Int, optional: false }] }],
+    }
+    assert emit_ts(m) == "export interface Root {\n  a: number;\n}\n"
+}
+
+test "ts nested types" {
+    assert ts_root(.List(.Nullable(.Str))) == "export type Root = (string | null)[];\n"
+    assert ts_root(.List(.List(.Union([.Int, .Str])))) == "export type Root = (number | string)[][];\n"
+    assert ts_root(.Nullable(.List(.Bool))) == "export type Root = boolean[] | null;\n"
+    assert ts_root(.Nullable(.Union([.Int, .List(.Nullable(.Str))]))) == "export type Root = number | (string | null)[] | null;\n"
+    assert ts_root(.List(.Dict(.Nullable(.Int)))) == "export type Root = Record<string, number | null>[];\n"
+    assert ts_root(.Dict(.List(.Union([.Bool, .Dict(.Any)])))) == "export type Root = Record<string, (boolean | Record<string, unknown>)[]>;\n"
+}
+
+test "ts a type named Record does not hide dictionaries" {
+    let m = Module {
+        root_name: "Root",
+        root: .Dict(.Ref("Record")),
+        decls: [Decl { name: "Record", fields: [] }],
+    }
+    assert emit_ts(m) == "export type Record = { [key: string]: never };\n\nexport type Root = { [key: string]: Record };\n"
+}
+
+test "ts keys" {
+    for k in ["a", "_", "$$ref", "a1", "class", "constructor", "__proto__", "naïve", "имя", "한글", "カー"] { assert ts_key(k) == k }
+    assert ts_key("") == "\"\""
+    assert ts_key("a-b") == "\"a-b\""
+    assert ts_key("1a") == "\"1a\""
+    assert ts_key("a\"\\") == "\"a\\\"\\\\\""
+    assert ts_key("\n\t\r") == "\"\\n\\t\\r\""
+    assert ts_key("x\u{1}\u{7f}\u{85}y") == "\"x\\u0001\\u007f\\u0085y\""
+    assert ts_key("é\u{2028}日\u{2029}") == "\"é\\u2028日\\u2029\""
+    assert ts_key("\u{202e}\u{2066}") == "\"\\u202e\\u2066\""
+    assert ts_key("😀") == "\"😀\""
+    assert ts_key("Ⓐ") == "\"Ⓐ\""
+    assert ts_key("e\u{301}") == "\"e\u{301}\""
+}
