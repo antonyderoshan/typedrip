@@ -160,7 +160,7 @@ test "ordinary keys stay a record" {
     assert lowered("{'small':1,'medium':2,'large':3}")? == "Root; Root{small:int medium:int large:int}"
     assert lowered("{'32x32':'a','64x64':'b'}")? == "Root; Root{32x32:str 64x64:str}"
     assert lowered("[{'image_640':'a','image_1280':'b'},{'image_640':'a','image_1280':'b'}]")? == "[RootItem]; RootItem{image_640:str image_1280:str}"
-    assert lowered("{'1':5}")? == "Root; Root{1:int}"
+    assert lowered("{'1':5}")? == "{int}"
     assert lowered("{'1':5,'x':6}")? == "Root; Root{1:int x:int}"
     assert lowered("{'1':5,'2':'x'}")? == "Root; Root{1:int 2:str}"
     assert lowered("{'1':{'a':1},'2':{'b':1},'3':{'c':1}}")? == "Root; Root{1:Root1 2:Root2 3:Root3}; Root1{a:int}; Root2{b:int}; Root3{c:int}"
@@ -200,4 +200,18 @@ test "lowering a wide record is not quadratic" {
     let m = lower(s, "Root")
     assert m.decls.len() == 100001
     assert (std.perf.now_ns() - t) / 1000000 < 5000
+}
+
+test "versions, paths and statuses are dictionary keys" {
+    assert lower_of("{\"2.0\":[1],\"2.31.0\":[],\"1.0rc1\":[2]}")?.root == .Dict(.List(.Int))
+    assert lower_of("{\"/pets\":1,\"/pets/{id}\":2}")?.root == .Dict(.Int)
+    assert lower_of("{\"default\":\"x\",\"200\":\"ok\"}")?.root == .Dict(.Str)
+    assert lower_of("{\"404\":\"gone\"}")?.root == .Dict(.Str)
+}
+
+test "words that only resemble them stay fields" {
+    assert lower_of("{\"default\":1,\"other\":2}")?.root == .Ref("Root")
+    assert lower_of("{\"default\":1}")?.root == .Ref("Root")
+    assert lower_of("{\"v1\":1,\"v2\":2}")?.root == .Ref("Root")
+    assert lower_of("{\"2fa\":true}")?.root == .Ref("Root")
 }

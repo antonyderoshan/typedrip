@@ -4,10 +4,12 @@
 ///
 /// Both must hold; otherwise the object stays a record.
 ///
-/// 1. The keys look like data. Every key ever seen at the position (2 or more) is of one kind:
-///    - a number (`7`, `-1`, `2.5`), a UUID, hex of 16 or more digits (`0x` allowed), or an ISO
+/// 1. The keys look like data. Every key ever seen at the position is of one kind:
+///    - a number (`7`, `-1`, `2.5`) or version (`2.31.0`, `1.0rc1`), mixed freely, where `default`
+///      may join numbers as it does in maps of HTTP statuses;
+///    - a path starting with `/` (`/pets/{id}`), a UUID, hex of 16 or more digits (`0x` allowed), or an ISO
 ///      month, date or date-time (`2026-12`, `2026-12-31`, `2026-12-31T10:00`);
-///    - an id with one shared prefix, then `_`, `-` or `:`, then digits (`user_123`) or 8 or more
+///    - 2 or more ids with one shared prefix, then `_`, `-` or `:`, then digits (`user_123`) or 8 or more
 ///      letters and digits mixed (`cus_9s6XKzkNRi`). Because `line_1` and `line_2` are ordinary
 ///      columns, numbered ids also need a number of 3 or more digits, or 10 or more keys, or
 ///      object values; and a position where 2 or more objects all had every key stays a record.
@@ -227,18 +229,24 @@ priv fn lower_values_unify(s: Shapes, value: u64) -> bool {
 }
 
 @derive(Copy, std.Eq)
-priv enum KeyKind { Plain, Number, Uuid, Hex, Date, Id }
+priv enum KeyKind { Plain, Number, Version, Path, Uuid, Hex, Date, Id }
 
 priv fn lower_keys_are_data(n: Shape, object_values: bool) -> bool {
     let count = n.fields.len()
     if count > DICT_MANY_KEYS { return true }
-    if count < 2 { return false }
-    let kind = lower_key_kind(n.fields[0].key)
+    if count == 0 { return false }
+    // `default` next to numbers says nothing by itself, so look at another key first.
+    let at: u64 = if count > 1 && n.fields[0].key == "default" { 1 } else { 0 }
+    let kind = lower_key_kind(n.fields[at].key)
     if kind == .Plain { return false }
+    let numeric = kind is .Number | .Version
     for f in n.fields {
-        if lower_key_kind(f.key) != kind { return false }
+        let k = lower_key_kind(f.key)
+        let fits = k == kind || numeric && (k is .Number | .Version || f.key == "default")
+        if !fits { return false }
     }
     if kind != .Id { return true }
+    if count < 2 { return false }
     let first: [u8] = n.fields[0].key
     let prefix = lower_id_prefix(first)
     let numbered = true
@@ -272,6 +280,8 @@ priv fn lower_all_digits(b: [u8]) -> bool {
 priv fn lower_key_kind(key: str) -> KeyKind {
     let b: [u8] = key
     if lower_is_number(b) { return .Number }
+    if lower_is_version(b) { return .Version }
+    if !b.is_empty() && b[0] == '/' { return .Path }
     if lower_is_date(b) { return .Date }
     if lower_is_uuid(b) { return .Uuid }
     if lower_is_long_hex(b) { return .Hex }
@@ -289,6 +299,19 @@ priv fn lower_is_number(b: [u8]) -> bool {
         }
     }
     lower_all_digits(b[from..dot]) && (dot == b.len() || lower_all_digits(b[dot + 1..b.len()]))
+}
+
+/// `2.31.0`, `v1.2`, `1.0rc1`, `1.0.0-beta.2`: digits, a dot and a digit, then letters, digits,
+/// `.`, `-`, `+` or `_`.
+priv fn lower_is_version(b: [u8]) -> bool {
+    let from: u64 = if b.len() > 1 && b[0] == 'v' { 1 } else { 0 }
+    let i = from
+    while i < b.len() && lower_is_digit(b[i]) { i += 1 }
+    if i == from || i + 1 >= b.len() || b[i] != '.' || !lower_is_digit(b[i + 1]) { return false }
+    for c in b[i..b.len()] {
+        if !(lower_is_digit(c) || lower_is_letter(c) || c == '.' || c == '-' || c == '+' || c == '_') { return false }
+    }
+    true
 }
 
 /// `2026-12`, `2026-12-31`, or a date followed by a `T` or space and a time.

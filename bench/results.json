@@ -1,0 +1,227 @@
+{
+  "date": "2026-12-31 16:01 +0530",
+  "note": "",
+  "lang": "ts",
+  "machine": {
+    "cpu": "Apple M1",
+    "cores": 8,
+    "memory_gib": 16.0,
+    "os": "macOS 26.1",
+    "arch": "arm64"
+  },
+  "versions": {
+    "typedrip": "binary sha256 61ba13de70b0",
+    "quicktype": "27.0.0",
+    "node": "v26.12.1",
+    "Python": "3.15.2"
+  },
+  "runs_requested": 7,
+  "load_start": 7.42041015625,
+  "commands": {
+    "typedrip": "typedrip --lang ts FILE",
+    "quicktype (default)": "node index.js --lang ts --src-lang json --top-level Root FILE",
+    "quicktype (types only)": "node index.js --lang ts --src-lang json --top-level Root --no-maps --no-enums --no-date-times --no-integer-strings --no-uuids --no-boolean-strings --just-types FILE"
+  },
+  "results": [
+    {
+      "size_mb": 1.0,
+      "input_bytes": 1000850,
+      "tool": "typedrip",
+      "error": null,
+      "runs": 7,
+      "unstable_output": false,
+      "median": 0.004535915999440476,
+      "min": 0.004456833999938681,
+      "max": 0.004706916999566602,
+      "seconds": [
+        0.004568957999254053,
+        0.004706916999566602,
+        0.004456833999938681,
+        0.004498041999795532,
+        0.004492584000217903,
+        0.004544667000118352,
+        0.004535915999440476
+      ],
+      "cpu_median": 0.003427,
+      "rss_bytes": 3063808,
+      "lines": 63
+    },
+    {
+      "size_mb": 1.0,
+      "input_bytes": 1000850,
+      "tool": "quicktype (default)",
+      "error": null,
+      "runs": 7,
+      "unstable_output": false,
+      "median": 0.29795062500033964,
+      "min": 0.2830755830000271,
+      "max": 0.30224112500036426,
+      "seconds": [
+        0.2997499160001098,
+        0.2982194169999275,
+        0.29143479200047295,
+        0.28581674999986717,
+        0.29795062500033964,
+        0.2830755830000271,
+        0.30224112500036426
+      ],
+      "cpu_median": 0.455111,
+      "rss_bytes": 133758976,
+      "lines": 360
+    },
+    {
+      "size_mb": 1.0,
+      "input_bytes": 1000850,
+      "tool": "quicktype (types only)",
+      "error": null,
+      "runs": 7,
+      "unstable_output": false,
+      "median": 0.2768484999996872,
+      "min": 0.27117641600034403,
+      "max": 0.3681981250001627,
+      "seconds": [
+        0.2751431249998859,
+        0.27653175000068586,
+        0.2773616670001502,
+        0.3681981250001627,
+        0.2768484999996872,
+        0.27117641600034403,
+        0.2776901249999355
+      ],
+      "cpu_median": 0.431167,
+      "rss_bytes": 128712704,
+      "lines": 63
+    },
+    {
+      "size_mb": 10.0,
+      "input_bytes": 10000450,
+      "tool": "typedrip",
+      "error": null,
+      "runs": 7,
+      "unstable_output": false,
+      "median": 0.018261458999404567,
+      "min": 0.018051584000204457,
+      "max": 0.019828250000500702,
+      "seconds": [
+        0.018051584000204457,
+        0.018453833000421582,
+        0.018123082999409235,
+        0.018749792000562593,
+        0.019828250000500702,
+        0.018261458999404567,
+        0.01812175000031857
+      ],
+      "cpu_median": 0.017091,
+      "rss_bytes": 12058624,
+      "lines": 63
+    },
+    {
+      "size_mb": 10.0,
+      "input_bytes": 10000450,
+      "tool": "quicktype (default)",
+      "error": null,
+      "runs": 7,
+      "unstable_output": false,
+      "median": 0.8186776659995303,
+      "min": 0.7914352080006211,
+      "max": 0.8649953330004791,
+      "seconds": [
+        0.8101281660001405,
+        0.7914352080006211,
+        0.797613249999813,
+        0.8203161249994082,
+        0.8649953330004791,
+        0.8186776659995303,
+        0.8531664590000219
+      ],
+      "cpu_median": 1.3878439999999999,
+      "rss_bytes": 245612544,
+      "lines": 360
+    },
+    {
+      "size_mb": 10.0,
+      "input_bytes": 10000450,
+      "tool": "quicktype (types only)",
+      "error": null,
+      "runs": 7,
+      "unstable_output": false,
+      "median": 0.7724639580001167,
+      "min": 0.7664708329994028,
+      "max": 0.8696654579998722,
+      "seconds": [
+        0.7715825409995887,
+        0.7664708329994028,
+        0.7696813339998698,
+        0.7724639580001167,
+        0.7970194999998057,
+        0.8696654579998722,
+        0.8100545839997721
+      ],
+      "cpu_median": 1.292272,
+      "rss_bytes": 246775808,
+      "lines": 63
+    },
+    {
+      "size_mb": 100.0,
+      "input_bytes": 100000005,
+      "tool": "typedrip",
+      "error": null,
+      "runs": 7,
+      "unstable_output": false,
+      "median": 0.16176295800050866,
+      "min": 0.1593113330000051,
+      "max": 0.17151745799947093,
+      "seconds": [
+        0.16176295800050866,
+        0.17151745799947093,
+        0.1597017499998401,
+        0.167275917000552,
+        0.17032666700015398,
+        0.1593113330000051,
+        0.1598194580001291
+      ],
+      "cpu_median": 0.158758,
+      "rss_bytes": 102055936,
+      "lines": 63
+    },
+    {
+      "size_mb": 100.0,
+      "input_bytes": 100000005,
+      "tool": "quicktype (default)",
+      "error": null,
+      "runs": 3,
+      "unstable_output": false,
+      "median": 6.300957958000254,
+      "min": 6.07408870800009,
+      "max": 7.185011249999661,
+      "seconds": [
+        6.07408870800009,
+        6.300957958000254,
+        7.185011249999661
+      ],
+      "cpu_median": 7.731701,
+      "rss_bytes": 1249558528,
+      "lines": 475
+    },
+    {
+      "size_mb": 100.0,
+      "input_bytes": 100000005,
+      "tool": "quicktype (types only)",
+      "error": null,
+      "runs": 3,
+      "unstable_output": false,
+      "median": 6.753293374999885,
+      "min": 6.427283250000073,
+      "max": 7.25895570800003,
+      "seconds": [
+        6.753293374999885,
+        6.427283250000073,
+        7.25895570800003
+      ],
+      "cpu_median": 8.785522,
+      "rss_bytes": 1349271552,
+      "lines": 63
+    }
+  ],
+  "load_end": 5.39013671875
+}
