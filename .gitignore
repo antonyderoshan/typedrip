@@ -8,3 +8,5 @@
 *.obj
 /typedrip
 /bench/data/
+/media/node_modules/
+/media/out/

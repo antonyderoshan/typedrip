@@ -1,25 +1,10 @@
+[![typedrip: know when an API changes, before your code breaks](docs/typedrip.png)](docs/typedrip.mp4)
+
 # typedrip
 
-Get types from JSON, and find out when an API changes shape. One small binary, written in [Blood](https://github.com/anomalyco/blood).
+Know when an API changes, before your code breaks. And get types from any JSON. One small binary, written in [Blood](https://github.com/anomalyco/blood).
 
-```sh
-$ echo '[{"id":1,"email":null},{"id":2,"email":"b@x.io","admin":true}]' | typedrip --name Users
-export interface User {
-  id: number;
-  email: string | null;
-  admin?: boolean;
-}
-
-export type Users = User[];
-```
-
-It writes **TypeScript, Python, Go, Rust and Blood**:
-
-```sh
-curl -s https://api.example.com/users | typedrip --name Users
-typedrip data.json --lang rust > types.rs
-typedrip day1.ndjson day2.ndjson --lang go    # files and lines are merged into one type
-```
+[Watch the 25-second film](docs/typedrip.mp4)
 
 ## Catch API changes
 
@@ -41,6 +26,27 @@ curl -s https://api.example.com/users | typedrip diff saved.json -
 ```
 
 Add `--json` for scripts and agents. It only knows what your samples show: a field that is `null` in one sample and text in the other is reported even if the API always allowed both. Save several responses in one file, one per line, for fewer false alarms.
+
+## Get types from JSON
+
+```sh
+$ echo '[{"id":1,"email":null},{"id":2,"email":"b@x.io","admin":true}]' | typedrip --name Users
+export interface User {
+  id: number;
+  email: string | null;
+  admin?: boolean;
+}
+
+export type Users = User[];
+```
+
+It writes **TypeScript, Python, Go, Rust and Blood**:
+
+```sh
+curl -s https://api.example.com/users | typedrip --name Users
+typedrip data.json --lang rust > types.rs
+typedrip day1.ndjson day2.ndjson --lang go    # files and lines are merged into one type
+```
 
 ## Speed
 
@@ -77,6 +83,7 @@ quicktype did finish a 500 MB array, in 26 s with 3.6 GB.
 You need Blood 0.0.28 and Clang 16 or newer (on a Mac, Xcode Command Line Tools).
 
 ```sh
+git clone https://github.com/antonyderoshan/typedrip && cd typedrip
 blood test
 blood build
 ./typedrip --help
@@ -85,6 +92,7 @@ blood build
 ## Limits
 
 - It is new, and Blood itself is pre-alpha, so a later Blood release may not build this code.
+- Built and tested on an Apple silicon Mac only so far.
 - Strings are always strings: no dates, UUIDs or enums.
 - Nesting deeper than 128 levels is refused.
 - Recursive data gives `Node`, `Node2` and so on, not one recursive type.
@@ -95,3 +103,9 @@ blood build
 ## Checks
 
 `bench/compile_check.py` runs every file in `fixtures/` through all five languages, compiles the result with the real compiler, and decodes the original JSON into it.
+
+The film and the image are code too: see `media/` (`npm install`, `node sound.mjs out/sound.wav`, `node render.mjs film out/film.mp4 out/sound.wav`; needs Chrome and FFmpeg).
+
+## License
+
+[MIT](LICENSE). typedrip is an independent project, not affiliated with Anomaly or quicktype.

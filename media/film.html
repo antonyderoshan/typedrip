@@ -1,0 +1,140 @@
+<!doctype html><meta charset="utf-8"><title>typedrip film</title>
+<style>
+@font-face{font-family:Caslon;font-weight:600;src:url(node_modules/@fontsource/libre-caslon-condensed/files/libre-caslon-condensed-latin-600-normal.woff2)}
+@font-face{font-family:Caslon;font-weight:700;src:url(node_modules/@fontsource/libre-caslon-condensed/files/libre-caslon-condensed-latin-700-normal.woff2)}
+@font-face{font-family:Mono;font-weight:500;src:url(node_modules/@fontsource/jetbrains-mono/files/jetbrains-mono-latin-500-normal.woff2)}
+@font-face{font-family:Mono;font-weight:700;src:url(node_modules/@fontsource/jetbrains-mono/files/jetbrains-mono-latin-700-normal.woff2)}
+:root{--blood:#dc1f3a;--clot:#4a0712;--vein:#a30f26;--wash:#fbe4e7;--paper:#fff}
+*{box-sizing:border-box;margin:0}
+body{background:var(--paper);overflow:hidden}
+#stage{position:relative;width:1920px;height:1080px;overflow:hidden;background:var(--paper);color:var(--clot)}
+.scene,.fx{position:absolute;inset:0}
+.abs{position:absolute;white-space:pre}
+.big{font-family:Caslon;font-weight:700;letter-spacing:-.012em;line-height:.9;color:var(--blood)}
+.mono{font-family:Mono;font-weight:500;font-variant-ligatures:none}
+.stamp{display:inline-block;position:relative;color:#fff;font-family:Mono;font-weight:700;padding:.1em .38em}
+.stamp i{position:absolute;inset:0;background:var(--blood);filter:url(#ink);z-index:0}
+.stamp b{position:relative;z-index:1;font-weight:700}
+svg{position:absolute;inset:0;overflow:visible}
+</style>
+<div id="stage"></div>
+<svg width="0" height="0"><defs>
+<filter id="ink" x="-6%" y="-20%" width="112%" height="140%"><feTurbulence type="fractalNoise" baseFrequency=".035 .05" numOctaves="2" seed="4" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="9" xChannelSelector="R" yChannelSelector="G"/></filter>
+<filter id="goo" filterUnits="userSpaceOnUse" x="-100" y="-300" width="2120" height="1700" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="9"/><feColorMatrix values="1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 26 -11"/></filter>
+<filter id="goobig" filterUnits="userSpaceOnUse" x="-200" y="-500" width="2320" height="2200" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="22"/><feColorMatrix values="1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 30 -13"/></filter>
+</defs></svg>
+<script>
+(async()=>{
+await Promise.all([...document.fonts].map(f=>f.load()));
+const stage=document.getElementById('stage'),NS='http://www.w3.org/2000/svg';
+const clamp=(x,a=0,b=1)=>Math.min(b,Math.max(a,x)),P=(t,a,b)=>clamp((t-a)/(b-a));
+const out=x=>1-(1-x)**3,inn=x=>x*x*x,io=x=>x<.5?4*x**3:1-(-2*x+2)**3/2,mix=(a,b,k)=>a+(b-a)*k;
+const rnd=i=>{const x=Math.sin(i*127.1+11.7)*43758.5453;return x-Math.floor(x)};
+const el=(p,c,s,h)=>{const d=document.createElement('div');d.className=c;if(s)d.style.cssText=s;if(h!=null)d.innerHTML=h;p.append(d);return d};
+const sv=(p,n,a)=>{const e=document.createElementNS(NS,n);for(const k in a)e.setAttribute(k,a[k]);p.append(e);return e};
+const esc=s=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;');
+const stamp=s=>`<span class="stamp"><i></i><b>${s}</b></span>`;
+/* a stamp lands: too big, then exactly there, with a tiny recoil */
+const land=(e,t,t0,rot=0)=>{const k=P(t,t0,t0+.09);e.style.opacity=t>=t0?1:0;const s=k<1?mix(1.9,.97,inn(k)):mix(.97,1,out(P(t,t0+.09,t0+.22)));e.style.transform=`rotate(${rot}deg) scale(${s})`};
+
+/* largest size, up to max, at which every line fits the width */
+const cx=document.createElement('canvas').getContext('2d');
+const fit=(max,...l)=>{cx.font='700 100px Caslon';return Math.min(max,...l.map(s=>1700/(cx.measureText(s).width-s.length*1.2)*100))};
+
+/* a hanging drip: neck from (x,y0), length len, then bulb */
+class Drip{constructor(g,x,y0,w,fill){this.x=x;this.y0=y0;this.w=w;this.r=sv(g,'path',{fill});this.d=sv(g,'path',{fill})}
+ hang(len,k=1){const{x,y0}=this,w=this.w*k,b=w*.78,y=y0+len;if(len<=0){this.r.setAttribute('d','');return}
+  this.r.setAttribute('d',`M${x-w*.95},${y0-14} C${x-w*.5},${y0+len*.12} ${x-w*.32},${y0+len*.4} ${x-w*.34},${y-b*1.2} C${x-b},${y-b*.5} ${x-b},${y+b*.75} ${x},${y+b*.8} C${x+b},${y+b*.75} ${x+b},${y-b*.5} ${x+w*.34},${y-b*1.2} C${x+w*.32},${y0+len*.4} ${x+w*.5},${y0+len*.12} ${x+w*.95},${y0-14}Z`)}
+ drop(y,s=1,st=1){if(s<=0){this.d.setAttribute('d','');return}const r=this.w*.8*s,h=r*1.5*st;this.d.setAttribute('d',`M${this.x},${y-h} C${this.x+r*.35},${y-h*.4} ${this.x+r},${y-r*.35} ${this.x+r},${y+r*.1} A${r},${r} 0 1 1 ${this.x-r},${y+r*.1} C${this.x-r},${y-r*.35} ${this.x-r*.35},${y-h*.4} ${this.x},${y-h}Z`)}}
+
+/* wordmark with drips; dl(i,t) gives the length of drip i */
+function wordmark(p,x,y,size,fill='#dc1f3a',word='TYPEDRIP'){
+ const s=sv(p,'svg',{width:1920,height:1080}),g=sv(s,'g',{filter:'url(#goo)'}),top=sv(s,'g',{});
+ const attr={x,y,'font-family':'Caslon','font-weight':700,'font-size':size,fill,'letter-spacing':size*-.012};
+ const txt=sv(top,'text',attr);txt.textContent=word;
+ const box=i=>{const a=txt.getStartPositionOfChar(i),b=txt.getEndPositionOfChar(i);return[a.x,b.x-a.x]};
+ /* stems, as a fraction of each letter's width */
+ const stems=[[0,.5],[1,.5],[2,.3],[3,.3],[4,.3],[5,.3],[6,.5],[7,.3]];
+ const drips=stems.map(([i,f])=>{const[a,w]=box(i);return new Drip(g,a+w*f,y-6,size*.052,fill)});
+ return{s,g,txt,drips,width:txt.getComputedTextLength()}}
+
+/* liquid that floods down (fill) and later drains off below */
+const flood=el(stage,'fx','z-index:5');const fs=sv(flood,'svg',{width:1920,height:1080}),fg=sv(fs,'g',{filter:'url(#goobig)'});
+const N=15,cols=[...Array(N)].map((_,i)=>sv(fg,'rect',{x:i*137-80,width:176,rx:88,fill:'#dc1f3a'}));
+function setFlood(fill,drain){flood.style.display=fill>0&&drain<1?'':'none';cols.forEach((c,i)=>{const l=rnd(i)*.42,k=clamp((fill-l*.8)/(1-.42*.8)),d=clamp((drain-l*.8)/(1-.42*.8));
+ const y1=mix(-260,1500,inn(k)*.55+k*.45),y0=mix(-420,1500,inn(d)*.6+d*.4);c.setAttribute('y',y0);c.setAttribute('height',Math.max(0,y1-y0));c.style.display=k>0&&d<1?'':'none'})}
+
+const S=[];const scene=(a,b,z,build)=>{const d=el(stage,'scene',`z-index:${z}`);S.push({a,b,d,f:build(d)})};
+
+/* 1. a value turns into null */
+scene(0,2.95,1,d=>{
+ const fz=92,cw=fz*.6,L=fz*1.62,x0=430,y0=208;
+ const lines=['{','  "id": 1,','  "email": "a@x.io",','  "plan": "free"','}'];
+ lines.forEach((l,i)=>{if(i!=2)el(d,'abs mono',`left:${x0}px;top:${y0+i*L}px;font-size:${fz}px;line-height:1.3`,esc(l))});
+ el(d,'abs mono',`left:${x0}px;top:${y0+2*L}px;font-size:${fz}px;line-height:1.3`,'  "email": ');
+ const s=sv(d,'svg',{width:1920,height:1080}),g=sv(s,'g',{filter:'url(#goo)'}),v='"a@x.io"';
+ const vx=x0+11*cw,base=y0+2*L+fz*.99;
+ const chars=[...v].map((c,i)=>{const e=sv(s,'text',{x:vx+i*cw,y:base,'font-family':'Mono','font-weight':700,'font-size':fz,fill:'#dc1f3a'});e.textContent=c;return e});
+ const dr=[...v].map((c,i)=>new Drip(g,vx+(i+.5)*cw,base-26,24,'#dc1f3a'));
+ const nul=el(d,'abs mono',`left:${vx-14}px;top:${y0+2*L-2}px;font-size:${fz}px;line-height:1.16;transform-origin:50% 55%`,stamp('null'));
+ const comma=el(d,'abs mono',`left:${vx+8*cw}px;top:${y0+2*L}px;font-size:${fz}px;line-height:1.3`,',');
+ return t=>{chars.forEach((e,i)=>{const a=.75+rnd(i+3)*.22,k=P(t,a,a+.5);e.setAttribute('transform',`translate(0 ${base}) scale(1 ${1+k*.5}) translate(0 ${-base+inn(k)*50})`);e.style.opacity=1-P(t,a+.18,a+.42);
+   dr[i].hang(k>0&&t<a+.62?inn(k)*190*(.6+rnd(i+9)*.7):0,1-P(t,a+.45,a+.62));const f=P(t,a+.4,a+1.15);dr[i].drop(base+120*(.6+rnd(i+9)*.7)+f*f*900,f>0&&f<1?1:0,1.25)});
+  land(nul,t,1.5,-2);comma.style.transform=`translateX(${t>1.5?-(8-5.1)*cw:0}px)`}});
+
+/* 2. the flood */
+scene(2.9,5.1,6,d=>{const m=(s,x,y)=>el(d,'abs big',`left:0;width:1920px;text-align:center;top:${y}px;font-size:${fit(400,'YOUR API','CHANGED.','NOBODY','TOLD YOU.')}px;color:#fff;transform-origin:50% 50%`,s);
+ const a=m('YOUR API',0,170),b=m('CHANGED.',0,540),c=m('NOBODY',0,170),e=m('TOLD YOU.',0,540);
+ return t=>{const h=t>=4;a.style.display=b.style.display=h?'none':'';c.style.display=e.style.display=h?'':'none';land(a,t,3);land(b,t,3.5);land(c,t,4);land(e,t,4.25);const q=P(t,4.86,5.1);[c,e].forEach(x=>{x.style.top=(x==c?170:540)+inn(q)*900+'px'})}});
+
+/* 3. the command */
+scene(4.7,10.55,1,d=>{const fz=58,x=150,cmd='typedrip diff old.json new.json';
+ const c=el(d,'abs mono',`left:${x}px;top:128px;font-size:${fz}px;font-weight:700`,'');
+ const rows=[['BREAKING','[].id','was integer, now string'],['BREAKING','[].email','can now be null'],['BREAKING','[].plan','removed'],['BREAKING','[].price','was integer, now decimal'],['ok','[].trial','new field, boolean']];
+ const R=rows.map((r,i)=>{const y=292+i*106,bad=i<4,a=el(d,'abs mono',`left:${x}px;top:${y}px;font-size:${fz}px;line-height:1.16;transform-origin:50% 50%`,bad?stamp(r[0]):`<span style="padding:.1em 0;display:inline-block">${r[0]}</span>`);
+  const b=el(d,'abs mono',`left:${x+410}px;top:${y}px;font-size:${fz}px;line-height:1.36;font-weight:700`,r[1]),e=el(d,'abs mono',`left:${x+770}px;top:${y}px;font-size:${fz}px;line-height:1.36`,r[2]);return[a,b,e]});
+ const sum=el(d,'abs mono',`left:${x}px;top:872px;font-size:${fz}px`,'5 changes, 4 breaking');
+ return t=>{const n=Math.floor(P(t,5.35,6.35)*cmd.length+.001);c.innerHTML=`<span style="color:var(--blood)">$</span> ${cmd.slice(0,n)}${t<6.6&&Math.floor(t*4)%2==0||n<cmd.length?'<span style="background:var(--blood);display:inline-block;width:.55em;height:1.05em;vertical-align:-.18em;margin-left:.06em"></span>':''}`;
+  R.forEach((r,i)=>{const t0=7+i*.5;if(i<4)land(r[0],t,t0,[-1.4,.9,-.7,1.2][i]);else r[0].style.opacity=t>=t0?1:0;[1,2].forEach(j=>r[j].style.opacity=t>=t0+.04?1:0)});sum.style.opacity=t>=9.5?1:0}});
+
+/* 4. the point */
+scene(10.5,13.05,6,d=>{const m=(s,y,f=330)=>el(d,'abs big',`left:0;width:1920px;text-align:center;top:${y}px;font-size:${f}px;color:#fff;transform-origin:50% 50%`,s);
+ const a=m('YOUR BUILD STOPS.',385,fit(400,'YOUR BUILD STOPS.')),F=fit(380,'BEFORE YOUR','USERS NOTICE.'),b=m('BEFORE YOUR',540-F*.96,F),c=m('USERS NOTICE.',540-F*.02,F);
+ return t=>{const h=t>=11.75;a.style.display=h?'none':'';b.style.display=c.style.display=h?'':'none';land(a,t,10.75);land(b,t,11.75);land(c,t,12);const q=inn(P(t,12.8,13.05))*900;b.style.top=540-F*.96+q+'px';c.style.top=540-F*.02+q+'px'}});
+
+/* 5. to scale: 1 GB read, 2 MB held */
+scene(12.6,16.95,1,d=>{const side=800,sm=Math.round(side/Math.sqrt(500)),x=110,y=140;
+ el(d,'abs',`left:${x}px;top:${y}px;width:${side}px;height:${side}px;background:var(--wash)`);
+ const s=sv(d,'svg',{width:1920,height:1080}),cp=sv(sv(s,'defs',{}),'clipPath',{id:'tank'});sv(cp,'rect',{x,y,width:side,height:side});
+ const liq=sv(sv(s,'g',{'clip-path':'url(#tank)'}),'path',{fill:'#dc1f3a'});
+ const lab=el(d,'abs big',`left:${x+44}px;top:${y+52}px;font-size:250px;line-height:.9`,'1 GB'),lab2=el(d,'abs mono',`left:${x+50}px;top:${y+292}px;font-size:46px;font-weight:700`,'of JSON lines read');
+ const T=el(d,'abs big','left:1010px;top:150px;font-size:300px','0.0 s');
+ const sq=el(d,'abs',`left:1022px;top:604px;width:${sm}px;height:${sm}px;background:var(--blood);transform-origin:50% 50%`),m=el(d,'abs big',`left:1010px;top:690px;font-size:230px`,'2 MB'),m2=el(d,'abs mono','left:1022px;top:900px;font-size:46px;font-weight:700','of memory, to scale');
+ const note=el(d,'abs mono','left:1022px;top:444px;font-size:46px;font-weight:700','in real time');
+ return t=>{const k=P(t,13.4,15.3),h=k*side,Y=y+side-h;let p=`M${x},${y+side+5} L${x},${Y}`;for(let i=0;i<=40;i++)p+=` L${x+side*i/40},${Y+(k<1&&k>0?Math.sin(i*.42+t*9)*9+Math.sin(i*.9-t*13)*5:0)}`;liq.setAttribute('d',p+` L${x+side},${y+side+5}Z`);
+  T.textContent=(k*1.9).toFixed(1)+' s';const cov=Y<y+290;lab.style.color=Y<y+170?'#fff':'';lab2.style.color=Y<y+325?'#fff':'';[sq,m,m2].forEach((e,i)=>i?e.style.opacity=t>=15.5?1:0:land(e,t,15.5))}});
+
+/* 6. types out */
+const LANGS=[['TYPESCRIPT','export interface User {\n  id: number;\n  email: string | null;\n  admin?: boolean;\n}\n\nexport type Users = User[];'],['PYTHON','class User(TypedDict):\n    id: int\n    email: str | None\n    admin: NotRequired[bool]\n\n\nUsers: TypeAlias = list[User]'],['GO','type Users []User\n\ntype User struct {\n    ID    int64   `json:"id"`\n    Email *string `json:"email"`\n    Admin *bool   `json:"admin,omitempty"`\n}'],['RUST','pub struct User {\n    pub id: i64,\n    pub email: Option<String>,\n    #[serde(default, skip_serializing_if = "Option::is_none")]\n    pub admin: Option<bool>,\n}'],['BLOOD','@derive(std.Json)\npub struct User {\n    pub id: i64,\n    pub email: Option<str>,\n    @std.Json(omit_empty) pub admin: Option<bool>,\n}']];
+scene(16.95,20.8,1,d=>{const h=el(d,'abs big',`left:110px;top:110px;font-size:${fit(300,'TYPESCRIPT OUT.')}px;transform-origin:0 50%`,'JSON IN,'),h2=el(d,'abs big',`left:110px;top:110px;font-size:${fit(300,'TYPESCRIPT OUT.')}px;transform-origin:0 50%`,'');
+ const j=el(d,'abs mono','left:118px;top:470px;font-size:52px;line-height:1.5',esc('[\n  { "id": 1, "email": null },\n  { "id": 2, "email": "b@x.io", "admin": true }\n]')),code=el(d,'abs mono','left:118px;top:460px;font-size:46px;line-height:1.5','');
+ return t=>{const i=Math.floor((t-17.75)/.42);const on=t>=17.75;h.style.display=j.style.display=on?'none':'';h2.style.display=code.style.display=on?'':'none';land(h,t,16.95);if(on){const n=Math.min(4,i);h2.textContent=LANGS[n][0]+' OUT.';code.textContent=LANGS[n][1];land(h2,t,17.75+n*.42)}}});
+
+/* 7. the name */
+scene(20.7,25,1,d=>{const w=wordmark(d,0,560,fit(480,'TYPEDRIP'));w.s.setAttribute('transform',`translate(${(1920-w.width)/2} 0)`);
+ const a=el(d,'abs mono','left:0;width:1920px;text-align:center;top:800px;font-size:50px;font-weight:700','Know when an API changes, before your code breaks.'),b=el(d,'abs mono','left:0;width:1920px;text-align:center;top:890px;font-size:46px;color:var(--blood);font-weight:700','github.com/antonyderoshan/typedrip');
+ const len=[70,0,120,48,90,150,0,58];
+ return t=>{w.drips.forEach((q,i)=>{const k=out(P(t,21+i*.07,22.6+rnd(i)*1.2));q.hang(len[i]*k+(len[i]?Math.sin(t*2+i)*3*k:0));const f=P(t,22.5+rnd(i+5),23.2+rnd(i+5));q.drop(560+len[i]+f*f*640,len[i]>80&&f>0&&f<1?.9:0,1.2)});a.style.opacity=t>=22?1:0;b.style.opacity=t>=22.5?1:0}});
+
+/* the still image: the drips run down into the stamps */
+window.card=H=>{stage.innerHTML='';stage.style.height=H+'px';document.body.style.height=H+'px';const c=el(stage,'scene'),k=H/1080,base=Math.round(400*k+(1-k)*20),w=wordmark(c,0,base,fit(480,'TYPEDRIP')*1.03),x=(1920-w.width)/2;w.s.setAttribute('transform',`translate(${x} 0)`);
+ const y0=Math.round(base+206*k),st=108*k+6*(1-k);[118,34,150,62,96,176,30,74].forEach((l,i)=>w.drips[i].hang(l*k));
+ w.drips[0].hang(y0-base+34);
+ [['[].email','can now be null',-1.2],['[].plan','removed',.8],['[].price','was integer, now decimal',-.6]].forEach(([p,m,a],i)=>{const y=y0+i*st;el(c,'abs mono',`left:${x+16}px;top:${y}px;font-size:60px;line-height:1.16;transform:rotate(${a}deg)`,stamp('BREAKING'));el(c,'abs mono',`left:${x+430}px;top:${y}px;font-size:60px;line-height:1.36;font-weight:700`,p);el(c,'abs mono',`left:${x+800}px;top:${y}px;font-size:60px;line-height:1.36`,m)});
+ el(c,'abs mono',`left:${x+16}px;top:${y0+3*st+44*k}px;font-size:54px;font-weight:700;color:var(--blood)`,'Know when an API changes, before your code breaks.')};
+window.DUR=25;
+window.render=t=>{S.forEach(s=>{const on=t>=s.a&&t<s.b;s.d.style.display=on?'':'none';if(on)s.f(t)});
+ if(t<8)setFlood(P(t,2.4,3),P(t,4.75,5.3));else if(t<16)setFlood(P(t,10.15,10.75),P(t,12.7,13.25));else setFlood(P(t,20.25,20.7),P(t,20.66,21.15))};
+window.ready=true;
+})();
+</script>

@@ -1,0 +1,1 @@
+{ "name": "typedrip-media", "private": true, "type": "module", "dependencies": { "@fontsource/libre-caslon-condensed": "*", "@fontsource/jetbrains-mono": "*", "puppeteer-core": "*" } }
