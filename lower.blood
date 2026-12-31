@@ -1,0 +1,453 @@
+/// Turns merged shapes into a `Module`: picks types, names and dictionaries.
+///
+/// ## When an object becomes a `Dict`
+///
+/// Both must hold; otherwise the object stays a record.
+///
+/// 1. The keys look like data. Every key ever seen at the position (2 or more) is of one kind:
+///    - a number (`7`, `-1`, `2.5`), a UUID, hex of 16 or more digits (`0x` allowed), or an ISO
+///      month, date or date-time (`2026-12`, `2026-12-31`, `2026-12-31T10:00`);
+///    - an id with one shared prefix, then `_`, `-` or `:`, then digits (`user_123`) or 8 or more
+///      letters and digits mixed (`cus_9s6XKzkNRi`). Because `line_1` and `line_2` are ordinary
+///      columns, numbered ids also need a number of 3 or more digits, or 10 or more keys, or
+///      object values; and a position where 2 or more objects all had every key stays a record.
+///      Without a separator (`address1`, `h2`) it is never an id;
+///    - or there are more than 200 distinct keys, whatever they look like.
+/// 2. The values unify. Leaving out `null`, they are all of one JSON kind (integers and floats
+///    are one kind). If they are objects, the keys of all of them together also look like data, or
+///    there are no keys, or some key occurs in at least half of them.
+namespace typedrip
+
+/// More distinct keys than this are data.
+priv const DICT_MANY_KEYS: u64 = 200
+/// Numbered ids are data from this many keys on, whatever their values.
+priv const DICT_NUMBERED_KEYS: u64 = 10
+/// Longer names are cut, so that a key that is really a text gives a usable name.
+priv const NAME_MAX: u64 = 60
+
+/// What `lower_scan` found out about one shape node.
+@derive(Copy)
+priv struct Verdict {
+    /// The merged value shape when the object part is a dictionary, else 0.
+    dict: u64,
+    /// The structure number when the object part is a record, else 0.
+    record: u64,
+}
+
+/// A record that has a name but whose fields are still to be lowered.
+@derive(Copy)
+priv struct Pending { shape: u64 }
+
+priv struct Lower {
+    s: Shapes,
+    /// Parallel to `s.nodes`.
+    verdicts: Vec<Verdict>,
+    /// Structure text to structure number (index + 1). Equal numbers mean equal types.
+    structures: Map<str, u64>,
+    /// Taken type names, with the next number to try for each.
+    names: Map<str, u64>,
+    /// `structure:leaf name` to index in `decls`.
+    shared: Map<str, u64>,
+    decls: Vec<Decl>,
+    /// Parallel to `decls`: the shape whose fields to use.
+    pending: Vec<Pending>,
+}
+
+/// The module for everything seen. `root_name` is used as it is when it is a PascalCase ASCII
+/// identifier, and otherwise turned into one (`Root` when nothing is left of it).
+pub fn lower(s: Shapes, root_name: str) -> Module {
+    let alias = lower_root_name(root_name)
+    let lo = Lower {
+        s: s.clone(), verdicts: [], structures: Map.new(), names: Map.new(), shared: Map.new(),
+        decls: [], pending: [],
+    }
+    let _ = lower_scan(mut lo, 0)
+    // The root's own name is taken either way: by its record or by an alias.
+    lo.names.insert(alias.clone(), 2)
+    let root: Ty = .Any
+    if lo.s.nodes[0].kinds == SEEN_OBJECT && lo.verdicts[0].dict == 0 {
+        lo.decls.push(Decl { name: alias.clone(), fields: [] })
+        lo.pending.push(Pending { shape: 0 })
+        root = .Ref(alias.clone())
+    } else {
+        // `Users` is a list of `User`; `Root` has no singular, so its records are `RootItem`.
+        let item = lower_leaf(alias, true)
+        if item == lower_leaf(alias, false) { item = "${alias}Item" }
+        root = lower_ty(mut lo, 0, item, alias, false)
+    }
+    // Breadth first, so parents come first and shallow records get the plain names.
+    let i: u64 = 0
+    while i < lo.decls.len() {
+        let shape = lo.pending[i].shape
+        let parent = lo.decls[i].name.clone()
+        let objects = lo.s.nodes[shape].objects
+        let fields: Vec<Field> = []
+        for f in 0..lo.s.nodes[shape].fields.len() {
+            let key = lo.s.nodes[shape].fields[f].key.clone()
+            let optional = lo.s.nodes[shape].fields[f].seen < objects
+            let child = lo.s.nodes[shape].fields[f].shape
+            let ty = lower_ty(mut lo, child, key, parent, false)
+            fields.push(Field { key: move key, ty: move ty, optional })
+        }
+        lo.decls[i].fields = move fields
+        i += 1
+    }
+    let Lower { decls, .. } = move lo
+    Module { root_name: move alias, root: move root, decls: move decls }
+}
+
+// ---- types ----
+
+/// The type of a scanned shape. `key` is the JSON key it sits under (or the root name), `inner`
+/// whether it is inside a list or dictionary there, `parent` the record around it.
+/// The members of a union are in a fixed order, so the order of the data doesn't matter.
+priv fn lower_ty(mut lo: Lower, shape: u64, key: str, parent: str, inner: bool) -> Ty {
+    let kinds = lo.s.nodes[shape].kinds
+    let of: Vec<Ty> = []
+    if kinds & SEEN_BOOL != 0 { of.push(.Bool) }
+    if kinds & SEEN_FLOAT != 0 { of.push(.Float) } else if kinds & SEEN_INT != 0 { of.push(.Int) }
+    if kinds & SEEN_STR != 0 { of.push(.Str) }
+    if kinds & SEEN_ARRAY != 0 {
+        let elem = lo.s.nodes[shape].elem
+        let e: Ty = if elem == 0 { .Any } else { lower_ty(mut lo, elem, key, parent, true) }
+        of.push(.List(move e))
+    }
+    if kinds & SEEN_OBJECT != 0 {
+        let v = lo.verdicts[shape]
+        if v.dict != 0 {
+            let e = lower_ty(mut lo, v.dict, key, parent, true)
+            of.push(.Dict(move e))
+        } else {
+            of.push(.Ref(lower_ref(mut lo, shape, v.record, key, parent, inner)))
+        }
+    }
+    if of.is_empty() { return .Any }
+    let ty: Ty = if of.len() > 1 { .Union(move of) } else { of.pop() ?? .Any }
+    if kinds & SEEN_NULL != 0 { .Nullable(move ty) } else { ty }
+}
+
+/// The name of the record at `shape`, declaring it when this structure is new for this leaf name.
+priv fn lower_ref(mut lo: Lower, shape: u64, structure: u64, key: str, parent: str, inner: bool) -> str {
+    let leaf = lower_leaf(key, inner)
+    let id = "$structure:$leaf"
+    if lo.shared.get_cloned_str(id) is .Some(at) { return lo.decls[at].name.clone() }
+    let name = lower_unique(mut lo.names, leaf, parent)
+    lo.shared.insert(move id, lo.decls.len())
+    lo.decls.push(Decl { name: name.clone(), fields: [] })
+    lo.pending.push(Pending { shape })
+    name
+}
+
+// ---- structure and dictionaries ----
+
+/// Decides dictionaries bottom-up and numbers record structures, for `shape` and all below it.
+/// Returns a structure number for the whole type: equal numbers mean equal types, with fields
+/// compared regardless of order. Recursion is bounded by the parser's nesting limit.
+priv fn lower_scan(mut lo: Lower, shape: u64) -> u64 {
+    let kinds = lo.s.nodes[shape].kinds
+    // An integer next to a float changes nothing.
+    let sig = "t${if kinds & SEEN_FLOAT != 0 { kinds & ~SEEN_INT } else { kinds }}"
+    if lo.s.nodes[shape].elem != 0 {
+        let elem = lower_scan(mut lo, lo.s.nodes[shape].elem)
+        sig.push(" l$elem")
+    }
+    if kinds & SEEN_OBJECT != 0 {
+        let value = lower_dict_value(mut lo.s, shape)
+        if value != 0 {
+            let of = lower_scan(mut lo, value)
+            lower_verdict(mut lo, shape, Verdict { dict: value, record: 0 })
+            sig.push(" d$of")
+            return lower_structure(mut lo, move sig)
+        }
+        let objects = lo.s.nodes[shape].objects
+        let parts: Vec<str> = []
+        for f in 0..lo.s.nodes[shape].fields.len() {
+            let child = lo.s.nodes[shape].fields[f].shape
+            let of = lower_scan(mut lo, child)
+            let optional = lo.s.nodes[shape].fields[f].seen < objects
+            let key: str = lo.s.nodes[shape].fields[f].key
+            // The length keeps keys with odd characters from imitating other fields.
+            parts.push("${key.len()}:$key${if optional { "?" } else { "=" }}$of")
+        }
+        parts.sort()
+        let text = "r"
+        for p in parts { text.push(p) }
+        let record = lower_structure(mut lo, move text)
+        lower_verdict(mut lo, shape, Verdict { dict: 0, record })
+        sig.push(" r$record")
+    }
+    lower_structure(mut lo, move sig)
+}
+
+priv fn lower_verdict(mut lo: Lower, shape: u64, v: Verdict) {
+    while lo.verdicts.len() < lo.s.nodes.len() { lo.verdicts.push(Verdict { dict: 0, record: 0 }) }
+    lo.verdicts[shape] = v
+}
+
+priv fn lower_structure(mut lo: Lower, move text: str) -> u64 {
+    let next = lo.structures.len() + 1
+    lo.structures.ensure(move text, next) + 1
+}
+
+/// When the object is a dictionary by the rule at the top of this file, merges all its values into
+/// a new shape and returns that, otherwise 0. This decides without looking further down, so that
+/// `lower_scan` walks either the merged value or the fields: walking both would double the work at
+/// every nesting level.
+priv fn lower_dict_value(mut s: Shapes, shape: u64) -> u64 {
+    let .Some(kind) = lower_common_kind(s, s.nodes[shape]) else { return 0 }
+    if !lower_keys_are_data(s.nodes[shape], kind == SEEN_OBJECT) { return 0 }
+    let value = shapes_add(mut s)
+    for f in 0..s.nodes[shape].fields.len() {
+        let from = s.nodes[shape].fields[f].shape
+        shapes_merge(mut s, value, from)
+    }
+    if lower_values_unify(s, value) { value } else { 0 }
+}
+
+/// The one JSON kind of all field values, 0 when all are `null`, or `.None` when they differ.
+priv fn lower_common_kind(s: Shapes, n: Shape) -> Option<u8> {
+    let kinds: u8 = 0
+    for f in n.fields { kinds |= s.nodes[f.shape].kinds }
+    kinds &= ~SEEN_NULL
+    if kinds & SEEN_FLOAT != 0 { kinds &= ~SEEN_INT }
+    if kinds.popcount() > 1 { .None } else { .Some(kinds) }
+}
+
+/// Whether merged dictionary values have enough in common.
+priv fn lower_values_unify(s: Shapes, value: u64) -> bool {
+    let n: view Shape = s.nodes[value]
+    if n.kinds & SEEN_OBJECT == 0 || n.fields.is_empty() { return true }
+    if lower_common_kind(s, n) is .Some(kind) {
+        if lower_keys_are_data(n, kind == SEEN_OBJECT) { return true }
+    }
+    for f in n.fields {
+        if f.seen * 2 >= n.objects { return true }
+    }
+    false
+}
+
+@derive(Copy, std.Eq)
+priv enum KeyKind { Plain, Number, Uuid, Hex, Date, Id }
+
+priv fn lower_keys_are_data(n: Shape, object_values: bool) -> bool {
+    let count = n.fields.len()
+    if count > DICT_MANY_KEYS { return true }
+    if count < 2 { return false }
+    let kind = lower_key_kind(n.fields[0].key)
+    if kind == .Plain { return false }
+    for f in n.fields {
+        if lower_key_kind(f.key) != kind { return false }
+    }
+    if kind != .Id { return true }
+    let first: [u8] = n.fields[0].key
+    let prefix = lower_id_prefix(first)
+    let numbered = true
+    let long = false
+    let always = n.objects >= 2
+    for f in n.fields {
+        let k: [u8] = f.key
+        if lower_id_prefix(k) != prefix || !std.bytes.eq(k[0..prefix], first[0..prefix]) { return false }
+        let digits = lower_all_digits(k[prefix..k.len()])
+        numbered = numbered && digits
+        long = long || k.len() - prefix >= 3
+        always = always && f.seen == n.objects
+    }
+    if always { return false }
+    !numbered || long || object_values || count >= DICT_NUMBERED_KEYS
+}
+
+priv fn lower_is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn lower_is_hex(c: u8) -> bool { lower_is_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') }
+
+priv fn lower_is_letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+
+priv fn lower_all_digits(b: [u8]) -> bool {
+    for c in b {
+        if !lower_is_digit(c) { return false }
+    }
+    !b.is_empty()
+}
+
+priv fn lower_key_kind(key: str) -> KeyKind {
+    let b: [u8] = key
+    if lower_is_number(b) { return .Number }
+    if lower_is_date(b) { return .Date }
+    if lower_is_uuid(b) { return .Uuid }
+    if lower_is_long_hex(b) { return .Hex }
+    if lower_id_prefix(b) != 0 { .Id } else { .Plain }
+}
+
+/// `7`, `-1`, `2.5`.
+priv fn lower_is_number(b: [u8]) -> bool {
+    let from: u64 = if b.len() > 1 && b[0] == '-' { 1 } else { 0 }
+    let dot = b.len()
+    for i in from..b.len() {
+        if b[i] == '.' {
+            dot = i
+            break
+        }
+    }
+    lower_all_digits(b[from..dot]) && (dot == b.len() || lower_all_digits(b[dot + 1..b.len()]))
+}
+
+/// `2026-12`, `2026-12-31`, or a date followed by a `T` or space and a time.
+priv fn lower_is_date(b: [u8]) -> bool {
+    let n = b.len()
+    if n < 7 || !lower_all_digits(b[0..4]) || b[4] != '-' || !lower_two_digits(b, 5, 12) { return false }
+    if n == 7 { return true }
+    if n < 10 || b[7] != '-' || !lower_two_digits(b, 8, 31) { return false }
+    n == 10 || (n >= 13 && (b[10] == 'T' || b[10] == ' ') && lower_all_digits(b[11..13]))
+}
+
+/// Two digits at `at`, from 1 to `max`.
+priv fn lower_two_digits(b: [u8], at: u64, max: u64) -> bool {
+    if !lower_all_digits(b[at..at + 2]) { return false }
+    let v = (b[at] - '0').to_u64() * 10 + (b[at + 1] - '0').to_u64()
+    v >= 1 && v <= max
+}
+
+priv fn lower_is_uuid(b: [u8]) -> bool {
+    if b.len() != 36 { return false }
+    for i in 0..36 {
+        let dash = i == 8 || i == 13 || i == 18 || i == 23
+        if dash && b[i] != '-' || !dash && !lower_is_hex(b[i]) { return false }
+    }
+    true
+}
+
+priv fn lower_is_long_hex(b: [u8]) -> bool {
+    let from: u64 = if b.len() > 2 && b[0] == '0' && (b[1] == 'x' || b[1] == 'X') { 2 } else { 0 }
+    if b.len() - from < 16 { return false }
+    for i in from..b.len() {
+        if !lower_is_hex(b[i]) { return false }
+    }
+    true
+}
+
+/// The length of `user_` in `user_123` or `cus_9s6XKzkNRi`; 0 when the key isn't such an id.
+priv fn lower_id_prefix(b: [u8]) -> u64 {
+    let at = b.len()
+    while at > 0 && (lower_is_digit(b[at - 1]) || lower_is_letter(b[at - 1])) { at -= 1 }
+    if at < 2 || !lower_is_letter(b[0]) { return 0 }
+    let sep = b[at - 1]
+    if sep != '_' && sep != '-' && sep != ':' { return 0 }
+    let digits: u64 = 0
+    for i in at..b.len() {
+        if lower_is_digit(b[i]) { digits += 1 }
+    }
+    let tail = b.len() - at
+    if digits > 0 && (digits == tail || tail >= 8) { at } else { 0 }
+}
+
+// ---- names ----
+
+priv fn lower_root_name(name: str) -> str {
+    let b: [u8] = name
+    let ok = !b.is_empty() && b[0] >= 'A' && b[0] <= 'Z'
+    for c in b {
+        if !lower_is_digit(c) && !lower_is_letter(c) { ok = false }
+    }
+    let out = if ok { name.clone() } else { pascal(name) }
+    if out.is_empty() { return "Root" }
+    if lower_is_digit(out.byte(0)) { return "Root$out" }
+    if lower_reserved(out) { out.push("Type") }
+    out
+}
+
+/// The plain type name for a key, singular inside a list or dictionary. May be empty or start
+/// with a digit, which `lower_unique` repairs.
+priv fn lower_leaf(key: str, inner: bool) -> str {
+    let ws = words(key)
+    if inner && !ws.is_empty() {
+        let last = ws.len() - 1
+        let one = singular(ws[last])
+        ws[last] = move one
+    }
+    let out = pascal(std.text.join(ws, "_"))
+    if out.len() > NAME_MAX { out[0..NAME_MAX].clone() } else { out }
+}
+
+/// `name` without the digits at its end.
+priv fn lower_stem(name: str) -> str {
+    let n = name.len()
+    while n > 0 && lower_is_digit(name.byte(n - 1)) { n -= 1 }
+    name[0..n].clone()
+}
+
+/// Reserves and returns a free valid name: `leaf`, else `parent` + `leaf`, else a number after it.
+priv fn lower_unique(mut names: Map<str, u64>, leaf: str, parent: str) -> str {
+    let valid = !leaf.is_empty() && !lower_is_digit(leaf.byte(0)) && !lower_reserved(leaf)
+    if valid && !names.contains_str(leaf) {
+        names.insert(leaf.clone(), 2)
+        return leaf.clone()
+    }
+    // A chain of equal keys gives `Node2`, `Node3`, not `NodeNode`, `NodeNodeNode`.
+    let base = if valid && lower_stem(parent).ends_with(leaf) {
+        leaf.clone()
+    } else if leaf.is_empty() {
+        "${parent}Value"
+    } else {
+        "$parent$leaf"
+    }
+    if base.len() > NAME_MAX * 2 { base = base[0..NAME_MAX * 2].clone() }
+    if !names.contains_str(base) {
+        names.insert(base.clone(), 2)
+        return base
+    }
+    let n = names.get_cloned_str(base) ?? 2
+    let name = "$base$n"
+    while names.contains_str(name) {
+        n += 1
+        name = "$base$n"
+    }
+    names.insert(move base, n + 1)
+    names.insert(name.clone(), 2)
+    name
+}
+
+/// Names that TypeScript, Python, Go, Rust or Blood already use, or that generated code needs.
+priv fn lower_reserved(name: str) -> bool {
+    match name {
+        "Any" | "Array" | "Bool" | "Boolean" | "Box" | "Bytes" | "Char" | "Clone" | "Copy" | "Date" => true,
+        "Debug" | "Default" | "Deserialize" | "Dict" | "Discard" | "Drop" | "Enum" | "Eq" | "Err" => true,
+        "False" | "Float" | "Fn" | "From" | "Function" | "Hash" | "Int" | "Integer" | "Into" => true,
+        "Iterator" | "Json" | "List" | "Literal" | "Map" | "Never" | "None" | "NotFound" => true,
+        "NotRequired" | "Null" | "Number" | "Object" | "Ok" | "Omit" | "Option" | "Optional" => true,
+        "Ord" | "Ordering" | "Partial" | "Pick" | "Promise" | "Readonly" | "Record" | "Required" => true,
+        "Result" | "Self" | "Send" | "Serialize" | "Set" | "Show" | "Some" | "Str" | "String" => true,
+        "Symbol" | "Sync" | "True" | "Tuple" | "Type" | "TypedDict" | "Undefined" | "Union" => true,
+        "Unknown" | "Value" | "Vec" | "Void" | "HashMap" | "BTreeMap" | "TypeAlias" => true,
+        _ => false,
+    }
+}
+
+/// The singular of a lowercase English word, or the word itself when unsure.
+pub fn singular(w: str) -> str {
+    let n = w.len()
+    match w {
+        "people" => { return "person" },
+        "children" => { return "child" },
+        "men" => { return "man" },
+        "women" => { return "woman" },
+        "indices" => { return "index" },
+        "vertices" => { return "vertex" },
+        "matrices" => { return "matrix" },
+        "analyses" => { return "analysis" },
+        "movies" | "cookies" | "zombies" | "ties" | "pies" | "calories" | "caches" | "menus" | "skus" | "gurus" | "heroes" | "potatoes" | "quizzes" => {
+            let cut: u64 = match w { "heroes" | "potatoes" => 2, "quizzes" => 3, _ => 1 }
+            return w[0..n - cut].clone()
+        },
+        "news" | "series" | "species" | "always" | "gas" | "lens" | "canvas" | "atlas" | "alias" | "bias" => { return w.clone() },
+        "dns" | "aws" | "gps" | "sms" | "tls" | "css" | "https" | "ios" | "has" | "kubernetes" => { return w.clone() },
+        _ => {},
+    }
+    if n < 3 || !w.ends_with("s") || w.ends_with("ss") || w.ends_with("us") || w.ends_with("is") { return w.clone() }
+    if n > 4 && w.ends_with("ies") { return "${w[0..n - 3]}y" }
+    if w.ends_with("sses") || w.ends_with("xes") || w.ends_with("ches") || w.ends_with("shes") { return w[0..n - 2].clone() }
+    // `statuses`, `buses`, `aliases`, but not `houses` or `databases`.
+    match w {
+        "statuses" | "buses" | "viruses" | "bonuses" | "campuses" | "aliases" | "biases" | "canvases" | "lenses" | "gases" => w[0..n - 2].clone(),
+        _ => w[0..n - 1].clone(),
+    }
+}

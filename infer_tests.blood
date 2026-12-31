@@ -1,0 +1,147 @@
+/// Tests for schema inference: kinds, counts, malformed input and scale.
+namespace typedrip
+
+priv fn infer_of(src: str) -> Shapes fails { std.json.Bad } {
+    let s = Shapes.new()
+    s.add_json(src)?
+    s
+}
+
+/// The offset of the error, or `std.u64.MAX` when `src` is accepted.
+priv fn infer_bad_at(src: str) -> u64 {
+    let s = Shapes.new()
+    try { s.add_json(src)? } catch { std.json.Bad { at, .. } => { return at } }
+    std.u64.MAX
+}
+
+/// The node of the root's field `key`.
+priv fn infer_field(s: Shapes, key: str) -> u64 {
+    let f = shape_find(s.nodes[0], key)
+    s.nodes[0].fields[f].shape
+}
+
+test "root scalars and their kinds" {
+    assert infer_of("null")?.nodes[0].kinds == SEEN_NULL
+    assert infer_of(" true ")?.nodes[0].kinds == SEEN_BOOL
+    assert infer_of("-12")?.nodes[0].kinds == SEEN_INT
+    assert infer_of("-0")?.nodes[0].kinds == SEEN_INT
+    assert infer_of("1.0")?.nodes[0].kinds == SEEN_FLOAT
+    assert infer_of("1e3")?.nodes[0].kinds == SEEN_FLOAT
+    assert infer_of("\"x\"")?.nodes[0].kinds == SEEN_STR
+}
+
+test "integers at the edge of i64" {
+    assert infer_of("9223372036854775807")?.nodes[0].kinds == SEEN_INT
+    assert infer_of("9223372036854775808")?.nodes[0].kinds == SEEN_FLOAT
+    assert infer_of("-9223372036854775808")?.nodes[0].kinds == SEEN_INT
+    assert infer_of("-9223372036854775809")?.nodes[0].kinds == SEEN_FLOAT
+    assert infer_of("10000000000000000000")?.nodes[0].kinds == SEEN_FLOAT
+    assert infer_of("123456789012345678901234567890")?.nodes[0].kinds == SEEN_FLOAT
+}
+
+test "empty and malformed input fails at the right byte" {
+    assert infer_bad_at("") == 0
+    assert infer_bad_at("  \n ") == 4
+    assert infer_bad_at("{\"a\": tru}") == 6
+    assert infer_bad_at("{\"a\" 1}") == 5
+    assert infer_bad_at("[1,]") == 3
+    assert infer_bad_at("[1 2]") == 3
+    assert infer_bad_at("{\"a\":1} x") == 8
+    assert infer_bad_at("{\"a\":1}}") == 7
+    assert infer_bad_at("{}{}") == 2
+    assert infer_bad_at("[1]\n[2,") == 7
+    for src in ["{", "[", "[1", "{\"a\"", "{\"a\":", "{\"a\":1", "{\"a\":1,}", "{,}", "\"x", "\"\\x\"", "\"\\u12\"", "01", "1.", "-", "+1", ".5", "nul", "NaN", "{a:1}", "[1}", "{\"a\":[}", "\"a\nb\"", "]"] {
+        assert infer_bad_at(src) != std.u64.MAX
+    }
+}
+
+test "invalid UTF-8 fails in keys and values" {
+    let quoted: [u8] = [34, 255, 34]
+    let s = Shapes.new()
+    let failed = false
+    try { s.add_json(quoted)? } catch { std.json.Bad { .. } => { failed = true } }
+    assert failed
+    let keyed: [u8] = [123, 34, 255, 34, 58, 49, 125]
+    failed = false
+    try { s.add_json(keyed)? } catch { std.json.Bad { .. } => { failed = true } }
+    assert failed
+}
+
+test "documents and calls merge into one root" {
+    let s = infer_of("{\"a\":1}\n{\"a\":2,\"b\":true}\r\n\n {\"a\":null}\n")?
+    s.add_json("{\"a\":1.5}")?
+    assert s.nodes[0].objects == 4
+    assert s.nodes[0].fields.len() == 2
+    assert s.nodes[0].fields[0].seen == 4
+    assert s.nodes[0].fields[1].seen == 1
+    assert s.nodes[infer_field(s, "a")].kinds == SEEN_INT | SEEN_NULL | SEEN_FLOAT
+    assert infer_of("1 2 \"x\"")?.nodes[0].kinds == SEEN_INT | SEEN_STR
+}
+
+test "escaped keys equal plain ones" {
+    let s = infer_of("[{\"a\":1},{\"\\u0061\":2},{\"\\u0061\":3,\"x\\\"y\":1},{\"x\\u0022y\":1}]")?
+    let n: view Shape = s.nodes[s.nodes[0].elem]
+    assert n.fields.len() == 2
+    assert n.fields[0].key == "a" && n.fields[0].seen == 3
+    assert n.fields[1].key == "x\"y" && n.fields[1].seen == 2
+}
+
+test "a duplicate key counts once per object" {
+    let s = infer_of("[{\"a\":1,\"a\":\"x\",\"a\":2},{\"b\":1}]")?
+    let n: view Shape = s.nodes[s.nodes[0].elem]
+    assert n.objects == 2
+    assert n.fields[0].seen == 1
+    assert s.nodes[n.fields[0].shape].kinds == SEEN_INT | SEEN_STR
+}
+
+test "nesting works up to the parser limit and then fails cleanly" {
+    let deep = fn_nested(128)
+    assert infer_bad_at(deep) == std.u64.MAX
+    assert infer_bad_at(fn_nested(129)) == 128
+    assert infer_bad_at(fn_nested(100000)) == 128
+}
+
+priv fn fn_nested(depth: u64) -> str {
+    let out = ""
+    for _ in 0..depth { out.push("[") }
+    for _ in 0..depth { out.push("]") }
+    out
+}
+
+test "field order and count do not depend on data size" {
+    let src = std.bytes.Bytes.new()
+    for i in 0..5000 { src.push_str("{\"id\":$i,\"tags\":[\"a\",\"b\"],\"at\":{\"x\":1,\"y\":2.5}}\n") }
+    let s = Shapes.new()
+    s.add_json(src)?
+    assert s.nodes.len() == 7
+    assert s.nodes[0].objects == 5000
+}
+
+test "known keys do not allocate, in any order" {
+    let s = Shapes.new()
+    let doc = "{\"id\":1,\"name\":\"a name longer than the inline limit\",\"a_key_longer_than_the_inline_limit\":[1,2],\"d\":1,\"e\":1,\"f\":1,\"g\":1,\"h\":1,\"i\":1,\"j\":1}"
+    let mixed = "{\"j\":1,\"a_key_longer_than_the_inline_limit\":[1,2],\"id\":1,\"e\":1}"
+    s.add_json(doc)?
+    let before = std.perf.heap_allocs()
+    s.add_json(doc)?
+    s.add_json(mixed)?
+    assert std.perf.heap_allocs() == before
+}
+
+test "an object with 200000 keys, twice and in reverse" {
+    let src = std.bytes.Bytes.new()
+    let n: u64 = 200000
+    src.push_str("{\"k0\":0")
+    for i in 1..n { src.push_str(",\"k$i\":$i") }
+    src.push_str("}\n{\"k0\":0")
+    for i in 1..n { src.push_str(",\"k${n - i}\":$i") }
+    src.push_str("}")
+    let s = Shapes.new()
+    let t = std.perf.now_ns()
+    s.add_json(src)?
+    let ms = (std.perf.now_ns() - t) / 1000000
+    assert s.nodes[0].fields.len() == n
+    for f in s.nodes[0].fields { assert f.seen == 2 }
+    // Quadratic matching would take minutes.
+    assert ms < 5000
+}

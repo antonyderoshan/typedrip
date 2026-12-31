@@ -1,0 +1,273 @@
+/// Schema inference: JSON bytes go in, one merged shape per JSON position comes out.
+///
+/// `Shapes` is an index arena, not a document tree: every array element merges into one node and
+/// every object adds to the same field list, so memory follows the schema and not the data.
+namespace typedrip
+
+/// Bits of `Shape.kinds`.
+priv const SEEN_NULL: u8 = 1
+priv const SEEN_BOOL: u8 = 2
+priv const SEEN_INT: u8 = 4
+/// A fraction, an exponent, or an integer outside `i64`.
+priv const SEEN_FLOAT: u8 = 8
+priv const SEEN_STR: u8 = 16
+priv const SEEN_ARRAY: u8 = 32
+priv const SEEN_OBJECT: u8 = 64
+
+/// Objects with more fields than this get a hash index; below it a scan is faster.
+priv const SHAPE_SCAN_MAX: u64 = 8
+
+/// One known key of an object shape.
+pub struct ShapeField {
+    /// The decoded key.
+    priv key: str,
+    /// Arena index of the merged value shape.
+    priv shape: u64,
+    /// How many objects had this key. A key repeated within one object counts once.
+    priv seen: u64,
+    /// The number (`Shape.objects` at that time) of the last object that had it.
+    priv last: u64,
+}
+
+/// Everything seen at one JSON position.
+pub struct Shape {
+    /// `SEEN_*` bits.
+    priv kinds: u8,
+    /// Arena index of the merged element shape. 0 (the root, never an element) means none yet.
+    priv elem: u64,
+    /// How many objects were seen here. A field is optional when its `seen` is lower.
+    priv objects: u64,
+    /// In first-seen order.
+    priv fields: Vec<ShapeField>,
+    /// Open-addressing table of field number + 1 (0 is free); empty until it is worth it.
+    /// The length is a power of two, at least twice the field count.
+    priv index: Vec<u32>,
+}
+
+/// The merged shape of all JSON fed in so far. Node 0 is the root.
+pub struct Shapes {
+    priv nodes: Vec<Shape>,
+}
+
+priv fn shape_empty() -> Shape { Shape { kinds: 0, elem: 0, objects: 0, fields: [], index: [] } }
+
+/// Shapes with nothing seen yet.
+pub fn Shapes.new() -> Shapes { Shapes { nodes: [shape_empty()] } }
+
+/// Adds an empty shape and returns its arena index.
+priv fn shapes_add(mut s: Shapes) -> u64 {
+    s.nodes.push(shape_empty())
+    s.nodes.len() - 1
+}
+
+@inline(always)
+priv fn shape_key_eq(f: ShapeField, key: [u8]) -> bool {
+    let k: [u8] = f.key
+    k.len() == key.len() && std.bytes.eq(k, key)
+}
+
+priv fn shape_index_put(mut index: Vec<u32>, key: [u8], field: u64) {
+    let mask = index.len() - 1
+    let at = std.hash.wyhash(key, 0) & mask
+    while index[at] != 0 { at = (at + 1) & mask }
+    index[at] = (field + 1).to_u32()
+}
+
+/// Finds the field called `key`; `fields.len()` when there is none.
+priv fn shape_find(n: Shape, key: [u8]) -> u64 {
+    if n.index.is_empty() {
+        for i in 0..n.fields.len() {
+            if shape_key_eq(n.fields[i], key) { return i }
+        }
+        return n.fields.len()
+    }
+    let mask = n.index.len() - 1
+    let at = std.hash.wyhash(key, 0) & mask
+    while n.index[at] != 0 {
+        let i = n.index[at].to_u64() - 1
+        if shape_key_eq(n.fields[i], key) { return i }
+        at = (at + 1) & mask
+    }
+    n.fields.len()
+}
+
+/// Appends a new field with an empty shape. `key` must not be there yet.
+priv fn shapes_add_field(mut s: Shapes, id: u64, key: str) -> u64 {
+    let child = shapes_add(mut s)
+    let at = s.nodes[id].fields.len()
+    s.nodes[id].fields.push(ShapeField { key: key.clone(), shape: child, seen: 0, last: 0 })
+    let count = at + 1
+    if count > SHAPE_SCAN_MAX {
+        if s.nodes[id].index.len() < count * 2 {
+            // Doubling keeps the total rebuilding work linear in the number of keys.
+            let old = s.nodes[id].index.len()
+            let index = Vec.filled<u32>(if old == 0 { 32 } else { old * 2 }, 0)
+            for i in 0..count { shape_index_put(mut index, s.nodes[id].fields[i].key, i) }
+            s.nodes[id].index = move index
+        } else {
+            shape_index_put(mut s.nodes[id].index, key, at)
+        }
+    }
+    at
+}
+
+/// Counts field `at` for object `number` when it is called `key`, and returns its value shape;
+/// 0 when `at` is another field or out of range.
+@inline(always)
+priv fn shape_hit(mut n: Shape, key: [u8], at: u64, number: u64) -> u64 {
+    if at >= n.fields.len() || !shape_key_eq(n.fields[at], key) { return 0 }
+    shape_field_count(mut n.fields[at], number)
+}
+
+/// Counts the field for object `number`, once even when the key is repeated.
+@inline(always)
+priv fn shape_field_count(mut f: ShapeField, number: u64) -> u64 {
+    if f.last != number {
+        f.last = number
+        f.seen += 1
+    }
+    f.shape
+}
+
+/// The field for a decoded `key`, trying position `hint` first. Allocates only for a new key.
+priv fn shapes_field(mut s: Shapes, id: u64, key: [u8], hint: u64) -> u64 {
+    if hint < s.nodes[id].fields.len() && shape_key_eq(s.nodes[id].fields[hint], key) { return hint }
+    shapes_field_slow(mut s, id, key)
+}
+
+@inline(never)
+priv fn shapes_field_slow(mut s: Shapes, id: u64, key: [u8]) -> u64 {
+    let at = shape_find(s.nodes[id], key)
+    if at < s.nodes[id].fields.len() { return at }
+    // The parser has already validated the key as UTF-8.
+    let owned = std.text.from_utf8_slice(key) ?? ""
+    shapes_add_field(mut s, id, owned)
+}
+
+/// Whether a valid JSON number is an integer that fits in `i64`.
+priv fn number_is_i64(raw: [u8]) -> bool {
+    let from: u64 = if raw[0] == '-' { 1 } else { 0 }
+    for i in from..raw.len() {
+        if raw[i] < '0' || raw[i] > '9' { return false }
+    }
+    let digits = raw.len() - from
+    if digits != 19 { return digits < 19 }
+    // JSON has no leading zeros, so 19 digits compare as text.
+    let limit: [u8] = if from == 1 { "9223372036854775808" } else { "9223372036854775807" }
+    for i in 0..19 {
+        let c = raw[from + i]
+        if c != limit[i] { return c < limit[i] }
+    }
+    true
+}
+
+/// Merges the value the parser stands on into node `id`.
+@inline(always)
+priv fn shapes_visit(mut s: Shapes, mut p: std.json.Pull, mut scratch: std.bytes.Bytes, src: [u8], id: u64, kind: std.json.Kind) fails { std.json.Bad } {
+    let seen: u8 = match kind {
+        .Str => {
+            p.skip_value()?
+            SEEN_STR
+        },
+        .Number => {
+            let start = p.offset()
+            p.skip_value()?
+            if number_is_i64(src[start..p.offset()]) { SEEN_INT } else { SEEN_FLOAT }
+        },
+        .Bool => {
+            let _ = p.read_bool()?
+            SEEN_BOOL
+        },
+        .Null => {
+            p.read_null()?
+            SEEN_NULL
+        },
+        .Array => {
+            shapes_visit_array(mut s, mut p, mut scratch, src, id)?
+            SEEN_ARRAY
+        },
+        .Object => {
+            shapes_visit_object(mut s, mut p, mut scratch, src, id)?
+            SEEN_OBJECT
+        },
+    }
+    s.nodes[id].kinds |= seen
+}
+
+// Containers recurse; `std.json.MAX_DEPTH`, enforced by the parser with an ordinary `Bad`, bounds
+// the stack. Scalars are handled inline in these loops because they are most of the data.
+
+@inline(never)
+priv fn shapes_visit_array(mut s: Shapes, mut p: std.json.Pull, mut scratch: std.bytes.Bytes, src: [u8], id: u64) fails { std.json.Bad } {
+    p.enter_array()?
+    let elem = s.nodes[id].elem
+    while p.next_elem_kind()? is .Some(kind) {
+        if elem == 0 {
+            elem = shapes_add(mut s)
+            s.nodes[id].elem = elem
+        }
+        shapes_visit(mut s, mut p, mut scratch, src, elem, kind)?
+    }
+}
+
+@inline(never)
+priv fn shapes_visit_object(mut s: Shapes, mut p: std.json.Pull, mut scratch: std.bytes.Bytes, src: [u8], id: u64) fails { std.json.Bad } {
+    p.enter_object()?
+    let number = s.nodes[id].objects + 1
+    s.nodes[id].objects = number
+    let hint: u64 = 0
+    while p.next_field_key_bytes(mut scratch)? is .Some(key) {
+        // Most objects list their keys in the same order as the one before.
+        let child = shape_hit(mut s.nodes[id], key, hint, number)
+        if child == 0 {
+            hint = shapes_field_slow(mut s, id, key)
+            child = shape_field_count(mut s.nodes[id].fields[hint], number)
+        }
+        hint += 1
+        let kind = p.peek_kind()?
+        shapes_visit(mut s, mut p, mut scratch, src, child, kind)?
+    }
+}
+
+/// Merges `src`, one JSON document or several separated by whitespace (such as NDJSON), into the
+/// root shape. Fails on empty input and on the first malformed byte; `Bad.at` is its offset in
+/// `src`. After a failure `s` may hold part of `src`, so don't lower it.
+pub fn Shapes.add_json(mut s: Shapes, src: [u8]) fails { std.json.Bad } {
+    let p = std.json.Pull.new(src)
+    let scratch = std.bytes.Bytes.new()
+    let docs: u64 = 0
+    while p.next_doc()? is .Some(kind) {
+        let at = p.offset()
+        if docs > 0 && src[at - 1] > ' ' {
+            fail std.json.Bad { at, field: .None, expected: "whitespace between documents", found: .Other }
+        }
+        shapes_visit(mut s, mut p, mut scratch, src, 0, kind)?
+        docs += 1
+    }
+    if docs == 0 { fail std.json.Bad { at: src.len(), field: .None, expected: "a JSON value", found: .End } }
+}
+
+/// Merges everything seen at node `from` into node `into`, a different subtree.
+priv fn shapes_merge(mut s: Shapes, into: u64, from: u64) {
+    s.nodes[into].kinds |= s.nodes[from].kinds
+    let from_elem = s.nodes[from].elem
+    if from_elem != 0 {
+        if s.nodes[into].elem == 0 {
+            let elem = shapes_add(mut s)
+            s.nodes[into].elem = elem
+        }
+        let into_elem = s.nodes[into].elem
+        shapes_merge(mut s, into_elem, from_elem)
+    }
+    s.nodes[into].objects += s.nodes[from].objects
+    let hint: u64 = 0
+    for i in 0..s.nodes[from].fields.len() {
+        let key = s.nodes[from].fields[i].key.clone()
+        let at = shapes_field(mut s, into, key, hint)
+        hint = at + 1
+        s.nodes[into].fields[at].seen += s.nodes[from].fields[i].seen
+        let a = s.nodes[into].fields[at].shape
+        let b = s.nodes[from].fields[i].shape
+        shapes_merge(mut s, a, b)
+    }
+}

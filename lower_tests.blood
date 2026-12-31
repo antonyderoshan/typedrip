@@ -1,0 +1,203 @@
+/// Tests for lowering: types, optional fields, dictionaries and names.
+namespace typedrip
+
+priv fn lower_of(src: str) -> Module fails { std.json.Bad } {
+    let s = Shapes.new()
+    s.add_json(src)?
+    lower(s, "Root")
+}
+
+priv fn show_ty(t: Ty) -> str {
+    match t {
+        .Any => "any",
+        .Bool => "bool",
+        .Int => "int",
+        .Float => "float",
+        .Str => "str",
+        .List(of) => "[${show_ty(of)}]",
+        .Dict(of) => "{${show_ty(of)}}",
+        .Nullable(of) => "${show_ty(of)}?",
+        .Ref(name) => name.clone(),
+        .Union(of) => {
+            let parts: Vec<str> = []
+            for x in of { parts.push(show_ty(x)) }
+            "(${std.text.join(parts, "|")})"
+        },
+    }
+}
+
+/// A short form: `root; Name{key:type key?:type}; ...`.
+priv fn show_module(m: Module) -> str {
+    let out = show_ty(m.root)
+    for d in m.decls {
+        let fields: Vec<str> = []
+        for f in d.fields { fields.push("${f.key}${if f.optional { "?" } else { "" }}:${show_ty(f.ty)}") }
+        out.push("; ${d.name}{${std.text.join(fields, " ")}}")
+    }
+    out
+}
+
+/// Lowers JSON written with single quotes.
+priv fn lowered(src: str) -> str fails { std.json.Bad } { show_module(lower_of(src.replace("'", "\""))?) }
+
+priv fn lowered_as(src: str, root: str) -> str fails { std.json.Bad } {
+    let s = Shapes.new()
+    s.add_json(src.replace("'", "\""))?
+    let m = lower(s, root)
+    "${m.root_name}: ${show_module(m)}"
+}
+
+test "roots of every kind" {
+    assert lowered("1")? == "int"
+    assert lowered("null")? == "any"
+    assert lowered("'x' null")? == "str?"
+    assert lowered("[]")? == "[any]"
+    assert lowered("[null]")? == "[any]"
+    assert lowered("{}")? == "Root; Root{}"
+    assert lowered("{'a':1}")? == "Root; Root{a:int}"
+    assert lowered("[[1],[2.5],[]]")? == "[[float]]"
+    assert lowered("[{'a':1}]")? == "[RootItem]; RootItem{a:int}"
+    assert lowered("{'a':1} null")? == "RootItem?; RootItem{a:int}"
+    assert lowered("[[[{'a':1}]]]")? == "[[[RootItem]]]; RootItem{a:int}"
+}
+
+test "root names" {
+    assert lowered_as("[{'a':1}]", "Users")? == "Users: [User]; User{a:int}"
+    assert lowered_as("{'a':1}", "my-api response")? == "MyApiResponse: MyApiResponse; MyApiResponse{a:int}"
+    assert lowered_as("{'a':1}", "HTTPReply")? == "HTTPReply: HTTPReply; HTTPReply{a:int}"
+    assert lowered_as("1", "")? == "Root: int"
+    assert lowered_as("1", "2fa")? == "Root2fa: int"
+    assert lowered_as("1", "list")? == "ListType: int"
+}
+
+test "null, missing and mixed values" {
+    assert lowered("[{'a':1,'b':null,'c':null},{'a':2.5,'b':'x'}]")? == "[RootItem]; RootItem{a:float b:str? c?:any}"
+    assert lowered("{'a':[1,'x',null,[true],{'k':1},2.5]}")? == "Root; Root{a:[(float|str|[bool]|A)?]}; A{k:int}"
+}
+
+test "types do not depend on the order of the data" {
+    let docs = ["{'v':1}", "{'v':'s'}", "{'v':null}", "{'v':[1]}", "{'v':1.5}", "{'v':{'x':1}}", "{'v':true}", "{}"]
+    let want = "Root; Root{v?:(bool|float|str|[int]|V)?}; V{x:int}"
+    for start in 0..docs.len() {
+        let up = ""
+        let down = ""
+        for i in 0..docs.len() {
+            up.push(docs[(start + i) % docs.len()])
+            up.push("\n")
+            down.push(docs[(start + docs.len() - i) % docs.len()])
+            down.push("\n")
+        }
+        assert lowered(up)? == want
+        assert lowered(down)? == want
+    }
+}
+
+test "names are singular in lists" {
+    assert lowered("{'users':[{'a':1}],'addresses':[{'b':1}],'categories':[{'c':1}]}")? == "Root; Root{users:[User] addresses:[Address] categories:[Category]}; User{a:int}; Address{b:int}; Category{c:int}"
+    assert lowered("{'users':{'a':1}}")? == "Root; Root{users:Users}; Users{a:int}"
+    assert lowered("{'user_profiles':[[{'a':1}]]}")? == "Root; Root{user_profiles:[[UserProfile]]}; UserProfile{a:int}"
+}
+
+test "singular words" {
+    for w in ["status", "news", "series", "bus", "address", "analysis", "gas", "data", "s", "is", "dns"] { assert singular(w) == w }
+    let pairs = [("users", "user"), ("addresses", "address"), ("categories", "category"), ("statuses", "status"), ("buses", "bus"), ("boxes", "box"), ("matches", "match"), ("houses", "house"), ("databases", "database"), ("movies", "movie"), ("caches", "cache"), ("people", "person"), ("indices", "index"), ("sizes", "size"), ("ids", "id"), ("heroes", "hero"), ("quizzes", "quiz"), ("ties", "tie"), ("archives", "archive")]
+    for p in pairs { assert singular(p.0) == p.1 }
+}
+
+test "same structure and leaf name share a declaration" {
+    assert lowered("{'a':{'geo':{'x':1,'y':2}},'b':{'geo':{'y':5,'x':3},'n':1}}")? == "Root; Root{a:A b:B}; A{geo:Geo}; B{geo:Geo n:int}; Geo{x:int y:int}"
+    assert lowered("{'a':{'x':1},'b':{'x':1}}")? == "Root; Root{a:A b:B}; A{x:int}; B{x:int}"
+}
+
+test "clashes take the parent name, then a number" {
+    assert lowered("{'a':{'geo':{'x':1}},'b':{'geo':{'y':1}}}")? == "Root; Root{a:A b:B}; A{geo:Geo}; B{geo:BGeo}; Geo{x:int}; BGeo{y:int}"
+    assert lowered("{'x':{'x':{'x':{'x':1}}}}")? == "Root; Root{x:X}; X{x:X2}; X2{x:X3}; X3{x:int}"
+    assert lowered("{'root':{'a':1}}")? == "Root; Root{root:Root2}; Root2{a:int}"
+    assert lowered("{'a_b':{'x':1},'aB':{'y':1},'a-b':{'z':1}}")? == "Root; Root{a_b:AB aB:RootAB a-b:RootAB2}; AB{x:int}; RootAB{y:int}; RootAB2{z:int}"
+}
+
+test "awkward and reserved names" {
+    assert lowered("{'':{'a':1},'日本':{'b':1},'2fa':{'c':1},'date':{'d':1},'options':[{'e':1}]}")? == "Root; Root{:RootValue 日本:RootValue2 2fa:Root2fa date:RootDate options:[RootOption]}; RootValue{a:int}; RootValue2{b:int}; Root2fa{c:int}; RootDate{d:int}; RootOption{e:int}"
+}
+
+test "names are unique, valid and bounded" {
+    let src = std.bytes.Bytes.new()
+    let long = ""
+    for _ in 0..500 { long.push("long") }
+    src.push_str("{\"$long\":{\"q\":1},\"${long}x\":{\"w\":1}")
+    for i in 0..150 { src.push_str(",\"p$i\":{\"item\":{\"f$i\":1},\"item_2\":{\"g$i\":1},\"p\":{\"item2\":{\"h$i\":2}}}") }
+    src.push_str("}")
+    let s = Shapes.new()
+    s.add_json(src)?
+    let m = lower(s, "Root")
+    let names = Set.new<str>()
+    for d in m.decls {
+        assert names.insert(d.name.clone())
+        assert d.name.len() < 130
+        let b: [u8] = d.name
+        assert b[0] >= 'A' && b[0] <= 'Z'
+        for c in b { assert lower_is_digit(c) || lower_is_letter(c) }
+    }
+    assert names.len() > 600
+}
+
+test "data-like keys make a dictionary" {
+    let uuid = "{'123e4567-e89b-12d3-a456-426614174000':1,'223e4567-e89b-12d3-a456-426614174000':2}"
+    let hex = "{'5f8d0d55b54764421b7156c1':1,'5f8d0d55b54764421b7156c2':2}"
+    for src in ["{'1':5,'22':6}", "{'-1':5,'2.5':6}", uuid, hex, "{'2026-12-30':1,'2026-12-31':2}", "{'2026-11':1,'2026-12':2}", "{'2026-12-30T10:00:00Z':1,'2026-12-31T10:00:00Z':1}", "{'user_123':1,'user_7':2}", "{'cus_9s6XKzkNRi':1,'cus_8s6XKzkNRj':2}"] {
+        assert lowered(src)? == "{int}"
+    }
+    assert lowered("{'users':{'user_1':{'n':1},'user_2':{'n':2,'m':null}}}")? == "Root; Root{users:{User}}; User{n:int m?:any}"
+    assert lowered("{'1':1,'2':2.5,'3':null}")? == "{float?}"
+    assert lowered("{'2026-12-30':{'1':[1]},'2026-12-31':{'2':[]}}")? == "{{[int]}}"
+    assert lowered("[{'1':1},{'2':1}]")? == "[{int}]"
+}
+
+test "ordinary keys stay a record" {
+    assert lowered("{'address1':'a','address2':'b'}")? == "Root; Root{address1:str address2:str}"
+    assert lowered("{'h1':1,'h2':2,'h3':3}")? == "Root; Root{h1:int h2:int h3:int}"
+    assert lowered("{'line_1':'a','line_2':'b'}")? == "Root; Root{line_1:str line_2:str}"
+    assert lowered("{'small':1,'medium':2,'large':3}")? == "Root; Root{small:int medium:int large:int}"
+    assert lowered("{'32x32':'a','64x64':'b'}")? == "Root; Root{32x32:str 64x64:str}"
+    assert lowered("[{'image_640':'a','image_1280':'b'},{'image_640':'a','image_1280':'b'}]")? == "[RootItem]; RootItem{image_640:str image_1280:str}"
+    assert lowered("{'1':5}")? == "Root; Root{1:int}"
+    assert lowered("{'1':5,'x':6}")? == "Root; Root{1:int x:int}"
+    assert lowered("{'1':5,'2':'x'}")? == "Root; Root{1:int 2:str}"
+    assert lowered("{'1':{'a':1},'2':{'b':1},'3':{'c':1}}")? == "Root; Root{1:Root1 2:Root2 3:Root3}; Root1{a:int}; Root2{b:int}; Root3{c:int}"
+}
+
+priv fn many_keys(n: u64) -> str {
+    let out = "{\"a\":1"
+    for i in 1..n { out.push(",\"w${i}w\":1") }
+    out.push("}")
+    out
+}
+
+test "more than 200 distinct keys make a dictionary" {
+    assert lower_of(many_keys(200))?.root == .Ref("Root")
+    assert lower_of(many_keys(201))?.root == .Dict(.Int)
+    assert lower_of(many_keys(100000))?.root == .Dict(.Int)
+}
+
+test "failed dictionaries at every level do not blow up" {
+    // Each level looks like data but its values do not unify; walking twice would take 2^60 steps.
+    let src = "{\"z\":1}"
+    for i in 0..60 { src = "{\"1\":{\"p$i\":$src},\"2\":{\"q$i\":1},\"3\":{\"r$i\":1}}" }
+    let t = std.perf.now_ns()
+    let m = lower_of(src)?
+    assert m.decls.len() == 60 * 4 + 1
+    assert (std.perf.now_ns() - t) / 1000000 < 5000
+}
+
+test "lowering a wide record is not quadratic" {
+    let src = std.bytes.Bytes.new()
+    src.push_str("{\"s\":\"x\"")
+    for i in 0..100000 { src.push_str(",\"k$i\":{\"v$i\":$i}") }
+    src.push_str("}")
+    let s = Shapes.new()
+    s.add_json(src)?
+    let t = std.perf.now_ns()
+    let m = lower(s, "Root")
+    assert m.decls.len() == 100001
+    assert (std.perf.now_ns() - t) / 1000000 < 5000
+}
