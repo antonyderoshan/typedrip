@@ -1,0 +1,132 @@
+/// Tests for the Rust emitter. The expected text was compiled with `rustc` and `serde`.
+namespace typedrip
+
+priv fn rust_t_field(key: str, move ty: Ty, optional: bool) -> Field {
+    Field { key: key.clone(), ty: move ty, optional }
+}
+
+priv fn rust_t_one(move fields: Vec<Field>) -> str {
+    emit_rust(Module { root_name: "Root", root: .Ref("Root"), decls: [Decl { name: "Root", fields: move fields }] })
+}
+
+test "rust sample module" {
+    assert emit_rust(sample_module()) == r##"use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+pub type Root = Vec<User>;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct User {
+    pub id: i64,
+    #[serde(rename = "fullName")]
+    pub full_name: String,
+    pub score: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nick: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bio: Option<String>,
+    pub tags: Vec<String>,
+    pub address: Address,
+    pub r#ref: UserRef,
+    pub counts: HashMap<String, i64>,
+    pub extra: serde_json::Value,
+    pub r#type: String,
+    pub class: bool,
+    #[serde(rename = "@odd key\"\\")]
+    pub odd_key: String,
+    #[serde(rename = "2fa")]
+    pub _2fa: bool,
+    #[serde(rename = "")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<i64>,
+    pub user_id: i64,
+    #[serde(rename = "userId")]
+    pub user_id_2: i64,
+    #[serde(rename = "日本")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field_2: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum UserRef {
+    Int(i64),
+    String(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Address {
+    pub zip: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Empty {}
+"##
+}
+
+test "rust scalar roots import only what they use" {
+    assert emit_rust(Module { root_name: "Root", root: .Int, decls: [] }) == "pub type Root = i64;\n"
+    let m = emit_rust(Module { root_name: "Root", root: .Nullable(.Dict(.Any)), decls: [] })
+    assert m == "use std::collections::HashMap;\n\npub type Root = Option<HashMap<String, serde_json::Value>>;\n"
+}
+
+test "rust equal unions share one enum, strict variants first" {
+    let s = rust_t_one([
+        rust_t_field("a", .Union([.Str, .Float, .Int]), false),
+        rust_t_field("b", .List(.Nullable(.Union([.Int, .Float, .Str]))), false),
+        rust_t_field("c", .Union([.Dict(.Any), .Ref("Root"), .List(.Float), .List(.Int)]), true),
+    ])
+    assert s.contains("    pub a: RootA,\n    pub b: Vec<Option<RootA>>,\n")
+    assert s.contains("pub enum RootA {\n    Int(i64),\n    Float(f64),\n    String(String),\n}\n")
+    assert !s.contains("enum RootB")
+    assert s.contains("{\n    IntList(Vec<i64>),\n    FloatList(Vec<f64>),\n    Root(Box<Root>),\n    AnyMap(HashMap<String, serde_json::Value>),\n}\n")
+}
+
+test "rust awkward field names stay unique" {
+    let s = rust_t_one([
+        rust_t_field("userId", .Int, false),
+        rust_t_field("user_id", .Int, false),
+        rust_t_field("self", .Int, false),
+        rust_t_field("Self", .Int, false),
+        rust_t_field("fn", .Int, false),
+        rust_t_field("!", .Int, false),
+    ])
+    assert s.contains("\"userId\")]\n    pub user_id_2: i64,\n    pub user_id: i64,\n")
+    assert s.contains("\"self\")]\n    pub self_: i64,\n    #[serde(rename = \"Self\")]\n    pub self_2: i64,\n")
+    assert s.contains("    pub r#fn: i64,\n    #[serde(rename = \"!\")]\n    pub field: i64,\n")
+}
+
+test "rust reserved type names get a suffix" {
+    let s = emit_rust(Module {
+        root_name: "Vec",
+        root: .List(.Ref("String")),
+        decls: [Decl { name: "String", fields: [rust_t_field("v", .Str, false)] }, Decl { name: "StringType", fields: [] }],
+    })
+    assert s.contains("pub type VecType = Vec<StringType2>;")
+    assert s.contains("pub struct StringType2 {\n    pub v: String,\n}")
+}
+
+test "rust recursive structs are boxed only where needed" {
+    let s = emit_rust(Module {
+        root_name: "Node",
+        root: .Ref("Node"),
+        decls: [
+            Decl {
+                name: "Node",
+                fields: [
+                    rust_t_field("next", .Nullable(.Ref("Node")), true),
+                    rust_t_field("kids", .List(.Ref("Node")), false),
+                    rust_t_field("leaf", .Ref("Leaf"), false),
+                ],
+            },
+            Decl { name: "Leaf", fields: [] },
+        ],
+    })
+    assert s.contains("pub next: Option<Box<Node>>,\n    pub kids: Vec<Node>,\n    pub leaf: Leaf,\n")
+}
+
+test "rust string escapes" {
+    let s = ""
+    rust_escape(mut s, "a\"\\\n\r\t\u{0}\u{7f}\u{85}\u{202e}é日😀")
+    assert s == "a\\\"\\\\\\n\\r\\t\\u{0}\\u{7f}\\u{85}\\u{202e}é日😀"
+}
