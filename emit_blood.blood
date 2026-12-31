@@ -1,0 +1,329 @@
+/// Prints a `Module` as Blood structs that `std.json.decode` reads.
+namespace typedrip
+
+/// The rules of `@std.Json(rename_all: ..)` that a snake_case field name can use.
+@derive(Copy)
+priv enum BloodCase { Snake, Camel, Pascal, Kebab, Screaming }
+
+/// `@derive(std.Json)` of blood 0.0.28 refuses a struct with more fields than about this many.
+priv const BLOOD_MAX_FIELDS: u64 = 250
+
+/// What every type in one module needs to know: the printed name of each `Decl`, and the
+/// prelude types that a `Decl` hides.
+priv struct BloodNames {
+    types: Map<str, str>,
+    vec: str,
+    map: str,
+    option: str,
+}
+
+/// Blood source for `m`. `std.json.decode<Root>(text)` reads the data, where `Root` is
+/// `m.root_name`. What `std.Json` can't say:
+/// - `Any` and `Union` are a `std.json.Value`, with a union's types in a comment.
+/// - The key `""` gets a comment instead of a field, because a field can't be renamed to it.
+/// - A struct of more than 250 fields is a `Map<str, std.json.Value>`.
+/// - A missing key and a `null` are both `.None` when the key is optional.
+pub fn emit_blood(m: Module) -> str {
+    let names = blood_names(m)
+    let root = blood_type_name(names, m.root_name)
+    let out = std.bytes.Bytes.new()
+    out.push_str("/// Read it with `std.json.decode<")
+    out.push_str(root)
+    out.push_str(">(text)?`.\nnamespace ")
+    out.push_str(blood_namespace(m.root_name))
+    out.push_byte('\n')
+    let aliased = !(m.root is .Ref(name) && name == m.root_name)
+    if aliased { blood_root(mut out, names, root, m.root) }
+    for d in m.decls { blood_decl(mut out, names, d) }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Words that can't name a field or namespace without `r#`. Others, such as `type`, can.
+priv fn blood_is_keyword(s: str) -> bool {
+    match s {
+        "break" | "const" | "continue" | "else" | "ensures" | "enum" | "false" | "fn" | "for" => true,
+        "if" | "let" | "loop" | "match" | "move" | "mut" | "namespace" | "priv" | "recur" => true,
+        "region" | "requires" | "return" | "self" | "struct" | "test" | "true" | "while" => true,
+        _ => false,
+    }
+}
+
+priv fn blood_namespace(root_name: str) -> str {
+    let name = snake(root_name)
+    if name.is_empty() || name == "std" || name.byte(0) <= '9' { return "types" }
+    if blood_is_keyword(name) { "r#$name" } else { name }
+}
+
+priv fn blood_names(m: Module) -> BloodNames {
+    let taken: std.Set<str> = std.Set.new()
+    taken.insert(m.root_name.clone())
+    for d in m.decls { taken.insert(d.name.clone()) }
+    let vec = blood_prelude(taken, "Vec")
+    let map = blood_prelude(taken, "Map")
+    let option = blood_prelude(taken, "Option")
+    let types: Map<str, str> = Map.new()
+    // Blood keeps these three for itself, even as `r#Self`.
+    for word in ["Self", "String", "Substring"] {
+        if !taken.contains(word) { continue }
+        let name = "${word}Type"
+        let n: u64 = 2
+        while taken.contains(name) {
+            name = "${word}Type$n"
+            n += 1
+        }
+        taken.insert(name.clone())
+        types.insert(word.clone(), move name)
+    }
+    BloodNames { types, vec, map, option }
+}
+
+priv fn blood_prelude(taken: std.Set<str>, name: str) -> str {
+    if taken.contains(name) { "std.$name" } else { name.clone() }
+}
+
+priv fn blood_type_name(names: BloodNames, name: str) -> str {
+    if names.types.get_view(name) is .Some(renamed) { renamed.to_owned() } else { name.clone() }
+}
+
+/// A root that is no struct of its own name. Blood has no type aliases, and a transparent
+/// struct reads and writes as its only field.
+priv fn blood_root(mut out: std.bytes.Bytes, names: BloodNames, root: str, ty: Ty) {
+    out.push_str("\n@derive(std.Json)\n@std.Json(transparent)\npub struct ")
+    out.push_str(root)
+    out.push_str(" {\n    pub ")
+    out.push_str(match ty { .List { .. } => "items", .Dict { .. } => "entries", _ => "value" })
+    out.push_str(": ")
+    blood_ty(mut out, names, ty, false)
+    out.push_byte(',')
+    blood_union_note(mut out, names, ty)
+    out.push_str("\n}\n")
+}
+
+priv fn blood_decl(mut out: std.bytes.Bytes, names: BloodNames, d: Decl) {
+    if d.fields.len() > BLOOD_MAX_FIELDS {
+        out.push_str("\n/// ${d.fields.len()} keys, more than a struct with `@derive(std.Json)` can have.")
+        out.push_str("\n@derive(std.Json)\n@std.Json(transparent)\npub struct ")
+        out.push_str(blood_type_name(names, d.name))
+        out.push_str(" {\n    pub entries: ")
+        blood_ty(mut out, names, .Dict(.Any), false)
+        out.push_str(",\n}\n")
+        return
+    }
+    let idents = blood_idents(d.fields)
+    let case = blood_case(d.fields, idents)
+    out.push_str("\n@derive(std.Json)\n")
+    if !(case is .Snake) {
+        out.push_str("@std.Json(rename_all: \"")
+        out.push_str(match case {
+            .Snake => "snake_case",
+            .Camel => "camelCase",
+            .Pascal => "PascalCase",
+            .Kebab => "kebab-case",
+            .Screaming => "SCREAMING_SNAKE_CASE",
+        })
+        out.push_str("\")\n")
+    }
+    out.push_str("pub struct ")
+    out.push_str(blood_type_name(names, d.name))
+    if d.fields.is_empty() {
+        out.push_str(" {}\n")
+        return
+    }
+    out.push_str(" {\n")
+    for i in 0..d.fields.len() {
+        blood_field(mut out, names, d.fields[i], idents[i], case)
+    }
+    out.push_str("}\n")
+}
+
+priv fn blood_field(mut out: std.bytes.Bytes, names: BloodNames, f: Field, ident: str, case: BloodCase) {
+    if f.key.is_empty() {
+        out.push_str("    // No field for the key \"\", which std.Json can't rename to: ")
+        blood_ty(mut out, names, f.ty, true)
+        out.push_byte('\n')
+        return
+    }
+    out.push_str("    ")
+    let rename = !blood_case_gives(ident, case, f.key)
+    if rename {
+        out.push_str("@std.Json(rename: ")
+        blood_str(mut out, f.key)
+        out.push_str(if f.optional { ", omit_empty) " } else { ") " })
+    } else if f.optional {
+        out.push_str("@std.Json(omit_empty) ")
+    }
+    out.push_str("pub ")
+    if blood_is_keyword(ident) { out.push_str("r#") }
+    out.push_str(ident)
+    out.push_str(": ")
+    let wrap = f.optional && !(f.ty is .Nullable { .. })
+    if wrap {
+        out.push_str(names.option)
+        out.push_byte('<')
+    }
+    blood_ty(mut out, names, f.ty, false)
+    if wrap { out.push_byte('>') }
+    out.push_byte(',')
+    blood_union_note(mut out, names, f.ty)
+    out.push_byte('\n')
+}
+
+/// Unique snake_case names for `fields`, without `r#`. A key that already is one keeps it, so
+/// next to `user_id` it's `userId` that becomes `user_id_2`.
+priv fn blood_idents(fields: Vec<Field>) -> Vec<str> {
+    let idents: Vec<str> = []
+    let taken: std.Set<str> = std.Set.new()
+    for f in fields {
+        let name = snake(f.key)
+        if name.is_empty() { name = "field" } else if name.byte(0) <= '9' { name = "field_$name" }
+        if name == f.key { taken.insert(name.clone()) }
+        idents.push(move name)
+    }
+    // The next number to try for a name, so that many equal names stay linear.
+    let next: Map<str, u64> = Map.new()
+    for i in 0..fields.len() {
+        if fields[i].key.is_empty() || idents[i] == fields[i].key { continue }
+        let base = idents[i].clone()
+        let name = base.clone()
+        let n = next.get(base) ?? 2
+        while taken.contains(name) {
+            name = "${base}_$n"
+            n += 1
+        }
+        next.insert(move base, n)
+        taken.insert(name.clone())
+        idents[i] = move name
+    }
+    idents
+}
+
+/// The `rename_all` rule that leaves the fewest keys to rename one by one. It has to save at
+/// least two of them.
+priv fn blood_case(fields: Vec<Field>, idents: Vec<str>) -> BloodCase {
+    let best: BloodCase = .Snake
+    let most = blood_case_hits(fields, idents, .Snake) + 1
+    let rules: [BloodCase; 4] = [.Camel, .Pascal, .Kebab, .Screaming]
+    for rule in rules {
+        let hits = blood_case_hits(fields, idents, rule)
+        if hits > most {
+            best = rule
+            most = hits
+        }
+    }
+    best
+}
+
+priv fn blood_case_hits(fields: Vec<Field>, idents: Vec<str>, case: BloodCase) -> u64 {
+    let hits: u64 = 0
+    for i in 0..fields.len() {
+        if blood_case_gives(idents[i], case, fields[i].key) { hits += 1 }
+    }
+    hits
+}
+
+/// Whether `std.Json` spells the snake_case `ident` as `key` under `case`.
+priv fn blood_case_gives(ident: str, case: BloodCase, key: str) -> bool {
+    let a: [u8] = ident
+    let b: [u8] = key
+    let at: u64 = 0
+    let starts_word = case is .Pascal
+    for c in a {
+        let want = c
+        if c == '_' {
+            starts_word = case is .Camel | .Pascal
+            if starts_word { continue }
+            if case is .Kebab { want = '-' }
+        } else {
+            if (starts_word || case is .Screaming) && c >= 'a' && c <= 'z' { want = c - 32 }
+            starts_word = false
+        }
+        if at == b.len() || b[at] != want { return false }
+        at += 1
+    }
+    at == b.len()
+}
+
+/// `unions` spells a union as `i64 | str`, for a comment. In code it's any JSON.
+priv fn blood_ty(mut out: std.bytes.Bytes, names: BloodNames, ty: Ty, unions: bool) {
+    match ty {
+        .Any => out.push_str("std.json.Value"),
+        .Bool => out.push_str("bool"),
+        .Int => out.push_str("i64"),
+        .Float => out.push_str("f64"),
+        .Str => out.push_str("str"),
+        .List(of) => {
+            out.push_str(names.vec)
+            out.push_byte('<')
+            blood_ty(mut out, names, of, unions)
+            out.push_byte('>')
+        }
+        .Dict(of) => {
+            out.push_str(names.map)
+            out.push_str("<str, ")
+            blood_ty(mut out, names, of, unions)
+            out.push_byte('>')
+        }
+        .Nullable(of) => {
+            out.push_str(names.option)
+            out.push_byte('<')
+            blood_ty(mut out, names, of, unions)
+            out.push_byte('>')
+        }
+        .Ref(name) => out.push_str(blood_type_name(names, name)),
+        .Union(of) => {
+            if !unions {
+                out.push_str("std.json.Value")
+                return
+            }
+            for i in 0..of.len() {
+                if i > 0 { out.push_str(" | ") }
+                blood_ty(mut out, names, of[i], true)
+            }
+        }
+    }
+}
+
+priv fn blood_union_note(mut out: std.bytes.Bytes, names: BloodNames, ty: Ty) {
+    if !blood_has_union(ty) { return }
+    out.push_str(" // ")
+    blood_ty(mut out, names, ty, true)
+}
+
+priv fn blood_has_union(ty: Ty) -> bool {
+    match ty {
+        .Union(_) => true,
+        .List(of) | .Dict(of) | .Nullable(of) => blood_has_union(of),
+        .Any | .Bool | .Int | .Float | .Str | .Ref(_) => false,
+    }
+}
+
+/// `s` as a string literal. Characters that don't show in an editor, or that reorder the text
+/// around them, become `\u{..}`.
+priv fn blood_str(mut out: std.bytes.Bytes, s: str) {
+    out.push_byte('"')
+    let b: [u8] = s
+    let done: u64 = 0
+    let at: u64 = 0
+    while at < b.len() {
+        let d = std.text.decode_char(s, at)
+        let c: u32 = d.c
+        let next = at + d.len
+        let hidden = c < 32 || (c >= 127 && c < 160) || (c >= 0x200b && c <= 0x200f)
+            || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2060 && c <= 0x2069) || c == 0xfeff
+        if hidden || c == '"' || c == '\\' || c == '$' {
+            out.push_bytes(b[done..at])
+            if hidden {
+                out.push_str("\\u{")
+                out.push_hex(c.to_u64(), 4, .Lower)
+                out.push_byte('}')
+            } else {
+                out.push_byte(if c == '$' { '$' } else { '\\' })
+                out.push_byte(b[at])
+            }
+            done = next
+        }
+        at = next
+    }
+    out.push_bytes(b[done..b.len()])
+    out.push_byte('"')
+}

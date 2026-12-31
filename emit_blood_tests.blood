@@ -1,0 +1,215 @@
+/// Tests for the Blood emitter. The namespaces after `typedrip` are its own output for the
+/// modules below, so the compiler checks that it's valid and the tests read JSON with it.
+namespace typedrip
+
+/// Names that Blood reserves or that hide a prelude type, recursion, keywords, and keys that
+/// follow a `rename_all` rule.
+priv fn blood_hard_module() -> Module {
+    Module {
+        root_name: "HardCase",
+        root: .Nullable(.Dict(.List(.Ref("String")))),
+        decls: [
+            Decl {
+                name: "String",
+                fields: [
+                    Field { key: "userId", ty: .Int, optional: false },
+                    Field { key: "createdAt", ty: .Nullable(.Str), optional: false },
+                    Field { key: "match", ty: .Bool, optional: false },
+                    Field { key: "user_id", ty: .Int, optional: false },
+                    Field { key: "userID", ty: .Int, optional: false },
+                    Field { key: "next", ty: .Ref("String"), optional: true },
+                    Field { key: "mixed", ty: .List(.Nullable(.Union([.Int, .List(.Str), .Ref("Vec")]))), optional: true },
+                    Field { key: "any", ty: .Any, optional: true },
+                    Field { key: "$${a}\n\u{202e}\u{0}é", ty: .Dict(.List(.List(.Float))), optional: false },
+                ],
+            },
+            Decl { name: "StringType", fields: [Field { key: "", ty: .Int, optional: false }] },
+            Decl { name: "Vec", fields: [Field { key: "Map", ty: .List(.Ref("Map")), optional: false }] },
+            Decl { name: "Map", fields: [Field { key: "Option", ty: .Nullable(.Ref("Option")), optional: false }] },
+            Decl {
+                name: "Camel",
+                fields: [
+                    Field { key: "firstName", ty: .Str, optional: true },
+                    Field { key: "lastName", ty: .Str, optional: false },
+                    Field { key: "address2Line", ty: .Str, optional: false },
+                    Field { key: "v2Beta", ty: .Bool, optional: false },
+                    Field { key: "for", ty: .Bool, optional: false },
+                    Field { key: "home_url", ty: .Str, optional: false },
+                ],
+            },
+            Decl { name: "Option", fields: [Field { key: "of", ty: .Dict(.Ref("Option")), optional: false }] },
+        ],
+    }
+}
+
+priv fn blood_scalar_module() -> Module { Module { root_name: "Count", root: .Int, decls: [] } }
+
+priv fn blood_reencoded<T: std.Json>(text: str) -> str fails { std.json.Bad } {
+    std.json.encode(std.json.decode<T>(text)?)
+}
+
+test "blood: the output is the source at the end of this file" {
+    provide { std.sys.Host } {
+        let source = std.sys.Fs.read_text("emit_blood_tests.blood")?
+        for m in [sample_module(), blood_hard_module(), blood_scalar_module()] {
+            assert source.contains(emit_blood(m))
+        }
+    }
+}
+
+test "blood: decodes real JSON, with missing keys, nulls and unknown keys" {
+    let rest = r##""tags":["a","b"],"address":{"zip":"1","new":{}},"ref":"r","counts":{"x":1,"y z":2},"extra":[null,1.50],"type":"t","class":true,"@odd key\"\\":"odd","2fa":true,"user_id":1,"userId":2}"##
+    let full = "[{\"id\":9,\"fullName\":\"Zoë\",\"score\":3,\"nick\":\"n\",\"bio\":\"b\",\"日本\":\"j\",\"\":7,\"more\":[1,{}],$rest]"
+    let u = std.json.decode<root.Root>(full)?.items[0]
+    assert u.id == 9 && u.full_name == "Zoë" && u.score == .Some(3.0)
+    assert u.nick == .Some("n") && u.bio == .Some("b") && u.field == .Some("j")
+    assert u.tags == ["a", "b"] && u.address.zip == "1" && u.counts.get("y z")? == 2
+    assert u.ref == std.json.decode("\"r\"")? && std.json.encode(u.extra) == "[null,1.50]"
+    assert u.type == "t" && u.class && u.odd_key == "odd" && u.field_2fa
+    assert u.user_id == 1 && u.user_id_2 == 2
+
+    let missing = "[{\"id\":9,\"fullName\":\"\",\"score\":null,$rest,{\"id\":9,\"fullName\":\"\",\"score\":0.5,\"nick\":null,\"bio\":null,$rest]"
+    let r = std.json.decode<root.Root>(missing)?
+    assert r.items[0].score.is_none() && r.items[0].nick.is_none() && r.items[0].bio.is_none()
+    assert r.items[1].score == .Some(0.5) && r.items[1].nick.is_none() && r.items[1].bio.is_none()
+
+    let again = std.json.encode(r)
+    assert again == missing.replace(",\"new\":{}", "").replace("\"new\":{}", "").replace("\"nick\":null,\"bio\":null,", "")
+    assert blood_reencoded<root.Root>(again)? == again
+    assert (try std.json.decode<root.Root>("[{\"id\":9}]")).is_err()
+    assert blood_reencoded<root.Empty>("{}")? == "{}" && blood_reencoded<root.Empty>("{\"a\":[]}")? == "{}"
+}
+
+test "blood: hard names, recursion, nesting and a null root" {
+    let text = r##"{"k":[{"userId":1,"createdAt":null,"match":true,"user_id":2,"userID":3,"next":{"userId":4,"createdAt":"c","match":false,"user_id":5,"userID":6,"${a}\n#\u0000é":{}},"mixed":[1,null,["s"],{"Map":[]}],"any":{"z":[]},"${a}\n#\u0000é":{"m":[[0.5],[]]}}]}"##.replace("#", "\u{202e}")
+    assert blood_reencoded<hard_case.HardCase>(text)? == text
+    let s = std.json.decode<hard_case.HardCase>(text)?.value.unwrap_or(Map.new()).get("k")?[0]
+    assert s.user_id_2 == 1 && s.r#match && s.user_id == 2 && s.user_id_3 == 3 && s.a.get("m")?[0] == [0.5]
+    assert blood_reencoded<hard_case.HardCase>("null")? == "null"
+    let nested = r##"{"Map":[{"Option":{"of":{"a":{"of":{}}}}},{"Option":null}]}"##
+    assert blood_reencoded<hard_case.Vec>(nested)? == nested
+    let camel = r##"{"firstName":"a","lastName":"b","address2Line":"c","v2Beta":true,"for":false,"home_url":"d"}"##
+    assert blood_reencoded<hard_case.Camel>(camel)? == camel
+    assert blood_reencoded<hard_case.StringType>("{\"\":1}")? == "{}"
+}
+
+test "blood: scalar root" {
+    assert std.json.decode<count.Count>(" -5 ")?.value == -5
+    assert blood_reencoded<count.Count>("-5")? == "-5"
+}
+
+test "blood: a struct too wide for the derive is a map" {
+    let fields = [Field { key: "k$i", ty: .Int, optional: false } for i in 0..251]
+    let wide = emit_blood(Module { root_name: "Wide", root: .Ref("Wide"), decls: [Decl { name: "Wide", fields }] })
+    assert wide.contains("/// 251 keys") && wide.contains("pub entries: Map<str, std.json.Value>,")
+    assert !wide.contains("k7")
+}
+
+test "blood: many keys without a name of their own stay unique" {
+    let fields = [Field { key: std.text.repeat("é", i), ty: .Int, optional: false } for i in 1..100]
+    for key in ["field_2", "2", "field-3", "field"] { fields.push(Field { key: key.clone(), ty: .Int, optional: false }) }
+    let idents = blood_idents(fields)
+    let seen: std.Set<str> = std.Set.new()
+    for ident in idents { assert seen.insert(ident.clone()) }
+}
+
+/// Read it with `std.json.decode<Root>(text)?`.
+namespace root
+
+@derive(std.Json)
+@std.Json(transparent)
+pub struct Root {
+    pub items: Vec<User>,
+}
+
+@derive(std.Json)
+pub struct User {
+    pub id: i64,
+    @std.Json(rename: "fullName") pub full_name: str,
+    pub score: Option<f64>,
+    @std.Json(omit_empty) pub nick: Option<str>,
+    @std.Json(omit_empty) pub bio: Option<str>,
+    pub tags: Vec<str>,
+    pub address: Address,
+    pub ref: std.json.Value, // i64 | str
+    pub counts: Map<str, i64>,
+    pub extra: std.json.Value,
+    pub type: str,
+    pub class: bool,
+    @std.Json(rename: "@odd key\"\\") pub odd_key: str,
+    @std.Json(rename: "2fa") pub field_2fa: bool,
+    // No field for the key "", which std.Json can't rename to: i64
+    pub user_id: i64,
+    @std.Json(rename: "userId") pub user_id_2: i64,
+    @std.Json(rename: "日本", omit_empty) pub field: Option<str>,
+}
+
+@derive(std.Json)
+pub struct Address {
+    pub zip: str,
+}
+
+@derive(std.Json)
+pub struct Empty {}
+
+/// Read it with `std.json.decode<HardCase>(text)?`.
+namespace hard_case
+
+@derive(std.Json)
+@std.Json(transparent)
+pub struct HardCase {
+    pub value: std.Option<std.Map<str, std.Vec<StringType2>>>,
+}
+
+@derive(std.Json)
+pub struct StringType2 {
+    @std.Json(rename: "userId") pub user_id_2: i64,
+    @std.Json(rename: "createdAt") pub created_at: std.Option<str>,
+    pub r#match: bool,
+    pub user_id: i64,
+    @std.Json(rename: "userID") pub user_id_3: i64,
+    @std.Json(omit_empty) pub next: std.Option<StringType2>,
+    @std.Json(omit_empty) pub mixed: std.Option<std.Vec<std.Option<std.json.Value>>>, // std.Vec<std.Option<i64 | std.Vec<str> | Vec>>
+    @std.Json(omit_empty) pub any: std.Option<std.json.Value>,
+    @std.Json(rename: "$${a}\u{000a}\u{202e}\u{0000}é") pub a: std.Map<str, std.Vec<std.Vec<f64>>>,
+}
+
+@derive(std.Json)
+pub struct StringType {
+    // No field for the key "", which std.Json can't rename to: i64
+}
+
+@derive(std.Json)
+pub struct Vec {
+    @std.Json(rename: "Map") pub map: std.Vec<Map>,
+}
+
+@derive(std.Json)
+pub struct Map {
+    @std.Json(rename: "Option") pub option: std.Option<Option>,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Camel {
+    @std.Json(omit_empty) pub first_name: std.Option<str>,
+    pub last_name: str,
+    pub address2_line: str,
+    pub v2_beta: bool,
+    pub r#for: bool,
+    @std.Json(rename: "home_url") pub home_url: str,
+}
+
+@derive(std.Json)
+pub struct Option {
+    pub of: std.Map<str, Option>,
+}
+
+/// Read it with `std.json.decode<Count>(text)?`.
+namespace count
+
+@derive(std.Json)
+@std.Json(transparent)
+pub struct Count {
+    pub value: i64,
+}
