@@ -1,0 +1,91 @@
+/// Tests for the Python emitter. The expected text was imported and type checked with real Pythons.
+namespace typedrip
+
+priv fn py_one(name: str, key: str, move ty: Ty, optional: bool) -> str {
+    emit_py(Module {
+        root_name: name.clone(),
+        root: .Ref(name.clone()),
+        decls: [Decl { name: name.clone(), fields: [Field { key: key.clone(), ty: move ty, optional }] }],
+    })
+}
+
+priv fn py_root(move ty: Ty) -> str {
+    emit_py(Module { root_name: "Root", root: move ty, decls: [] })
+}
+
+test "python sample module" {
+    let want = r##"from typing import Any, NotRequired, TypeAlias, TypedDict
+
+
+User = TypedDict(
+    "User",
+    {
+        "id": int,
+        "fullName": str,
+        "score": float | None,
+        "nick": NotRequired[str],
+        "bio": NotRequired[str | None],
+        "tags": list[str],
+        "address": "Address",
+        "ref": int | str,
+        "counts": dict[str, int],
+        "extra": Any,
+        "type": str,
+        "class": bool,
+        "@odd key\"\\": str,
+        "2fa": bool,
+        "": NotRequired[int],
+        "user_id": int,
+        "userId": int,
+        "日本": NotRequired[str],
+    },
+)
+
+
+class Address(TypedDict):
+    zip: str
+
+
+class Empty(TypedDict):
+    pass
+
+
+Root: TypeAlias = list[User]
+"##
+    assert emit_py(sample_module()) == want
+}
+
+test "python class syntax, whole expression quoted" {
+    let got = py_one("Node", "next", .Nullable(.List(.Ref("Node"))), true)
+    assert got == "from typing import NotRequired, TypedDict\n\n\nclass Node(TypedDict):\n    next: NotRequired[\"list[Node] | None\"]\n"
+}
+
+test "python scalar roots import only what they use" {
+    assert py_root(.Int) == "from typing import TypeAlias\n\nRoot: TypeAlias = int\n"
+    assert py_root(.Any) == "from typing import Any, TypeAlias\n\nRoot: TypeAlias = Any\n"
+}
+
+test "python nested combinations" {
+    let got = py_root(.Nullable(.Dict(.List(.Nullable(.Union([.Int, .List(.Any), .Dict(.Str)]))))))
+    assert got.ends_with("Root: TypeAlias = dict[str, list[int | list[Any] | dict[str, str] | None]] | None\n")
+}
+
+test "python keys that class syntax would change use the functional form" {
+    for key in ["class", "None", "", "a-b", "2fa", "__x", "__debug__", "str", "NotRequired", "Row", "ﬁ"] {
+        assert py_one("Row", key, .Int, false).contains("Row = TypedDict(")
+    }
+    for key in ["type", "match", "_", "_x", "a1", "print", "List"] {
+        assert py_one("Row", key, .Int, false).contains("class Row(TypedDict):\n    $key: int\n")
+    }
+}
+
+test "python string escapes" {
+    let got = py_one("Row", "a\n\r\t\"\\\u{0}\u{1f}\u{7f}é$$", .Int, false)
+    assert got.contains(r##"        "a\n\r\t\"\\\x00\x1f\x7fé$": int,"##)
+}
+
+test "python type names that clash get an underscore" {
+    let got = py_one("None", "next", .Nullable(.Ref("None")), false)
+    assert got == "from typing import TypedDict\n\n\nclass None_(TypedDict):\n    next: \"None_ | None\"\n"
+    assert py_one("Any", "a-b", .Any, false).contains("Any_ = TypedDict(\n    \"Any_\",")
+}
