@@ -1,0 +1,124 @@
+/// Feeds input to `Shapes` piece by piece, so that JSON lines of any length need little memory.
+///
+/// Input whose first line is a whole document is taken as JSON lines: every full line is used and
+/// dropped as it arrives. Anything else is one big document and is kept until the end.
+namespace typedrip
+
+/// How much to read at a time.
+priv const FEED_CHUNK: u64 = 1048576
+
+/// What kind of input it turned out to be.
+pub enum FeedMode { Unknown, Lines, Whole }
+
+/// Input that is arriving.
+pub struct Feed {
+    label: str,
+    mode: FeedMode,
+    /// Bytes not used yet. Starts at the start of a line.
+    buf: std.bytes.Bytes,
+    /// How much of `buf` was searched for a line end already.
+    scanned: u64,
+    /// Lines used and dropped, for messages.
+    lines: u64,
+    any: bool,
+}
+
+/// Nothing read yet; `label` names the input in messages.
+pub fn Feed.new(label: str) -> Feed {
+    Feed { label: label.clone(), mode: .Unknown, buf: std.bytes.Bytes.new(), scanned: 0, lines: 0, any: false }
+}
+
+/// The offset just after a UTF-8 byte-order mark, which Windows tools often write.
+priv fn feed_start(src: [u8]) -> u64 {
+    if src.len() >= 3 && src[0] == 0xEF && src[1] == 0xBB && src[2] == 0xBF { 3 } else { 0 }
+}
+
+/// Where the first line with something on it ends (just after its `\n`), or 0 when it doesn't yet.
+priv fn feed_first_line(src: [u8], from: u64) -> u64 {
+    let blank = true
+    for i in from..src.len() {
+        if src[i] == '\n' && !blank { return i + 1 }
+        if src[i] > ' ' { blank = false }
+    }
+    0
+}
+
+/// Whether `line` is one or more whole documents.
+priv fn feed_is_whole(line: [u8]) -> bool {
+    let p = std.json.Pull.new(line)
+    try {
+        let docs: u64 = 0
+        while p.next_doc()? is .Some(_) {
+            p.skip_value()?
+            docs += 1
+        }
+        docs > 0
+    } catch {
+        std.json.Bad { .. } => false,
+    }
+}
+
+/// Whether all of `src`, which is in memory already, is better read again as lines.
+priv fn feed_is_lines(src: [u8]) -> bool {
+    let start = feed_start(src)
+    let end = feed_first_line(src, start)
+    end != 0 && end < src.len() && feed_is_whole(src[start..end])
+}
+
+/// Uses what has arrived in `buf`; `end` means nothing more will come. Returns the message to
+/// print when it isn't valid JSON.
+pub fn Feed.use_up(mut f: Feed, mut shapes: Shapes, end: bool) -> Option<str> {
+    if f.mode is .Unknown {
+        let start = feed_start(f.buf.view_of())
+        let line = feed_first_line(f.buf.view_of(), start)
+        if line != 0 {
+            f.mode = if feed_is_whole(f.buf.view_of()[start..line]) { .Lines } else { .Whole }
+        }
+    }
+    if end {
+        if f.any && feed_blank(f.buf.view_of()) { return .None }
+        return add_input(mut shapes, f.buf.view_of(), f.label, f.lines)
+    }
+    if !(f.mode is .Lines) { return .None }
+    let cut = f.buf.len()
+    {
+        let b: [u8] = f.buf.view_of()
+        while cut > f.scanned && b[cut - 1] != '\n' { cut -= 1 }
+    }
+    if cut == f.scanned {
+        f.scanned = f.buf.len()
+        return .None
+    }
+    if feed_blank(f.buf.view_of()[0..cut]) { return .None }
+    // A document may still run over several lines: then undo, and try again with more.
+    let undo = shapes.clone()
+    let start = feed_start(f.buf.view_of())
+    try {
+        shapes.add_json(f.buf.view_of()[start..cut])?
+    } catch {
+        std.json.Bad { at, .. } => {
+            if start + at < cut && !feed_blank(f.buf.view_of()[start + at..cut]) {
+                return .Some(bad_json(f.buf.view_of(), start + at, f.label, f.lines))
+            }
+            shapes = move undo
+            f.scanned = f.buf.len()
+            return .None
+        },
+    }
+    f.any = true
+    let rest: Vec<u8> = f.buf.view_of()[cut..f.buf.len()].to_vec()
+    for c in f.buf.view_of()[0..cut] {
+        if c == '\n' { f.lines += 1 }
+    }
+    f.buf.clear()
+    f.buf.push_bytes(rest)
+    f.scanned = f.buf.len()
+    .None
+}
+
+priv fn feed_blank(b: [u8]) -> bool {
+    for c in b {
+        if c > ' ' { return false }
+    }
+    true
+}

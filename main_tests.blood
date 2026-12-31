@@ -8,6 +8,6 @@ test "languages are found by name and extension" {
 }
 
 test "error positions count lines and columns from 1" {
-    assert line_col("ab\ncd", 0) == "1:1"
-    assert line_col("ab\ncd", 4) == "2:2"
+    assert line_col("ab\ncd", 0, 0) == "1:1"
+    assert line_col("ab\ncd", 4, 7) == "9:2"
 }

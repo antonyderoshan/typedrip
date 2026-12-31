@@ -1,6 +1,6 @@
 # typedrip
 
-Paste in JSON, get types out. One small binary, written in [Blood](https://github.com/anomalyco/blood).
+Get types from JSON, and find out when an API changes shape. One small binary, written in [Blood](https://github.com/anomalyco/blood).
 
 ```sh
 $ echo '[{"id":1,"email":null},{"id":2,"email":"b@x.io","admin":true}]' | typedrip --name Users
@@ -21,6 +21,27 @@ typedrip data.json --lang rust > types.rs
 typedrip day1.ndjson day2.ndjson --lang go    # files and lines are merged into one type
 ```
 
+## Catch API changes
+
+```sh
+$ typedrip diff old.json new.json
+BREAKING  [].id     was integer, now string
+BREAKING  [].email  can now be null
+BREAKING  [].plan   removed
+BREAKING  [].price  was integer, now decimal
+ok        [].trial  new field, boolean
+
+5 changes, 4 breaking
+```
+
+Values are ignored; only fields and types count. It exits with 1 when a change can break code that reads the data, so it works in CI:
+
+```sh
+curl -s https://api.example.com/users | typedrip diff saved.json -
+```
+
+Add `--json` for scripts and agents. It only knows what your samples show: a field that is `null` in one sample and text in the other is reported even if the API always allowed both. Save several responses in one file, one per line, for fewer false alarms.
+
 ## Speed
 
 Against [quicktype](https://github.com/glideapps/quicktype) 27.0.0 with its extra inference turned off, on an Apple M1, TypeScript output, median times including start-up:
@@ -31,7 +52,16 @@ Against [quicktype](https://github.com/glideapps/quicktype) 27.0.0 with its extr
 | 10 MB | 18 ms | 772 ms | 12 MB | 247 MB |
 | 100 MB | 162 ms | 6.75 s | 102 MB | 1349 MB |
 
-The files are generated arrays of nested records. Files are memory-mapped, so typedrip's peak is about the size of the input. Full results: [bench/results.md](bench/results.md). Run it yourself with `python3 bench/bench.py --typedrip ./typedrip`.
+The files are generated arrays of nested records. A single JSON document is memory-mapped, so typedrip's peak is about the size of the input. Full results: [bench/results.md](bench/results.md). Run it yourself with `python3 bench/bench.py --typedrip ./typedrip`.
+
+**Very large input.** JSON lines (logs, exports) are read in pieces, so memory stays flat. Single runs with 1 GB of generated records on the same Mac:
+
+| 1 GB input | typedrip | quicktype |
+|---|---|---|
+| JSON lines | 1.9 s, 2 MB | not measured |
+| One big array | 4.7 s, 1 GB | out of memory at Node's default 4 GB heap limit |
+
+quicktype did finish a 500 MB array, in 26 s with 3.6 GB.
 
 **quicktype does much more.** It has over 30 output languages, JSON Schema and GraphQL input, enums, date detection and conversion code. Use typedrip when you want plain types quickly, or your file is big.
 

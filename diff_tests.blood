@@ -1,0 +1,51 @@
+/// Tests for `diff`. JSON is written with single quotes.
+namespace typedrip
+
+priv fn diffed(before: str, after: str) -> str fails { std.json.Bad } {
+    let a = Shapes.new()
+    a.add_json(before.replace("'", "\""))?
+    let b = Shapes.new()
+    b.add_json(after.replace("'", "\""))?
+    let out: Vec<str> = []
+    for c in diff(a, b) { out.push("${if c.breaking { "!" } else { "" }}${c.path}: ${c.what}") }
+    std.text.join(out, "; ")
+}
+
+test "different values are not a change" {
+    assert diffed("[{'a':1,'b':'x'}]", "[{'b':'y','a':2},{'a':3,'b':'z'}]")? == ""
+    assert diffed("1.5", "2")? == ""
+    assert diffed("{'a':[]}", "{'a':[1]}")? == ""
+}
+
+test "null and missing" {
+    assert diffed("{'a':1}", "{'a':null}")? == "!a: was integer, now null"
+    assert diffed("[{'a':1}]", "[{'a':1},{'a':null}]")? == "![].a: can now be null"
+    assert diffed("[{'a':1},{'a':1}]", "[{'a':1},{},{}]")? == "![].a: can now be missing (2 of 3)"
+    assert diffed("{'a':null}", "{'a':'x'}")? == "a: was always null, now string"
+    assert diffed("[{'a':1},{}]", "[{'a':1}]")? == "[].a: now always present"
+    assert diffed("[{'a':1},{}]", "[{}]")? == "[].a: optional field, not seen any more"
+}
+
+test "types" {
+    assert diffed("{'a':1}", "{'a':'1'}")? == "!a: was integer, now string"
+    assert diffed("{'a':1}", "{'a':1.5}")? == "!a: was integer, now decimal"
+    assert diffed("[1]", "[1,'x']")? == "![]: can now also be string"
+    assert diffed("[1,'x']", "['x']")? == "[]: no longer integer"
+    assert diffed("{}", "[]")? == "!(root): was object, now list"
+}
+
+test "fields, breaking first" {
+    assert diffed("{'a':1,'b':{'c':1}}", "{'n':true,'b':{}}")? == "!a: removed; !b.c: removed; n: new field, boolean"
+    assert diffed("{'odd key':1}", "{}")? == "![\"odd key\"]: removed"
+}
+
+test "new ids in a dictionary are not new fields" {
+    assert diffed("{'u':{'101':{'a':1},'102':{'a':1}}}", "{'u':{'777':{'a':2}}}")? == ""
+    assert diffed("{'u':{'101':{'a':1},'102':{'a':1}}}", "{'u':{'777':{'a':'x'}}}")? == "!u{}.a: was integer, now string"
+}
+
+test "text" {
+    assert diff_text([]) == "No changes in shape.\n"
+    let text = diff_text([Change { path: "a", what: "removed", breaking: true }])
+    assert text == "BREAKING  a  removed\n\n1 change, 1 breaking\n"
+}

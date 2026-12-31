@@ -1,0 +1,179 @@
+/// `typedrip diff`: what changed in the shape of the data, and whether it can break its readers.
+///
+/// It compares what was seen, not the values. "Breaking" is meant for code that reads the data
+/// with types made from the old sample: it may now meet something those types don't allow.
+namespace typedrip
+
+/// One difference between two samples.
+@derive(std.Eq, std.Show, std.Json)
+pub struct Change {
+    /// Where: `users[].email`, `prices{}` for dictionary values, or `(root)`.
+    pub path: str,
+    pub what: str,
+    pub breaking: bool,
+}
+
+/// All differences from `before` to `after`, breaking ones first, otherwise in the order of the data.
+pub fn diff(before: Shapes, after: Shapes) -> Vec<Change> {
+    // Dictionaries are merged on the way, which adds nodes, so work on copies.
+    let a = before.clone()
+    let b = after.clone()
+    let all: Vec<Change> = []
+    diff_at(mut a, 0, mut b, 0, "", mut all)
+    let out: Vec<Change> = []
+    for c in all {
+        if c.breaking { out.push(c.clone()) }
+    }
+    for c in all {
+        if !c.breaking { out.push(c.clone()) }
+    }
+    out
+}
+
+/// The lines to print for people.
+pub fn diff_text(changes: Vec<Change>) -> str {
+    if changes.is_empty() { return "No changes in shape.\n" }
+    let wide: u64 = 0
+    let breaking: u64 = 0
+    for c in changes {
+        wide = std.num.max(wide, c.path.len())
+        if c.breaking { breaking += 1 }
+    }
+    wide = std.num.min(wide, 48)
+    let out = ""
+    for c in changes {
+        out.push(if c.breaking { "BREAKING  " } else { "ok        " })
+        out.push(c.path)
+        for _ in std.num.min(c.path.len(), wide)..wide { out.push(" ") }
+        out.push("  ${c.what}\n")
+    }
+    let n = changes.len()
+    out.push("\n$n ${if n == 1 { "change" } else { "changes" }}, $breaking breaking\n")
+    out
+}
+
+priv fn diff_put(mut out: Vec<Change>, path: str, breaking: bool, move what: str) {
+    let at = if path.is_empty() { "(root)" } else { path.clone() }
+    out.push(Change { path: move at, what: move what, breaking })
+}
+
+/// The kinds other than `null`; an integer next to a float changes nothing.
+priv fn diff_kinds(kinds: u8) -> u8 {
+    let k = kinds & ~SEEN_NULL
+    if k & SEEN_FLOAT != 0 { k & ~SEEN_INT } else { k }
+}
+
+/// `string`, or `integer or string`.
+priv fn diff_names(kinds: u8) -> str {
+    let parts: Vec<str> = []
+    if kinds & SEEN_BOOL != 0 { parts.push("boolean") }
+    if kinds & SEEN_INT != 0 { parts.push("integer") }
+    if kinds & SEEN_FLOAT != 0 { parts.push("decimal") }
+    if kinds & SEEN_STR != 0 { parts.push("string") }
+    if kinds & SEEN_ARRAY != 0 { parts.push("list") }
+    if kinds & SEEN_OBJECT != 0 { parts.push("object") }
+    if parts.is_empty() { "null" } else { std.text.join(parts, " or ") }
+}
+
+priv fn diff_key(path: str, key: str) -> str {
+    let plain = !key.is_empty()
+    let b: [u8] = key
+    for c in b {
+        if !(lower_is_digit(c) || lower_is_letter(c) || c == '_' || c == '-' || c == '$' || c >= 128) { plain = false }
+    }
+    if !plain { return "$path[${std.json.encode(key)}]" }
+    if path.is_empty() { key.clone() } else { "$path.$key" }
+}
+
+/// Recursion is bounded by the parser's nesting limit.
+priv fn diff_at(mut a: Shapes, at_a: u64, mut b: Shapes, at_b: u64, path: str, mut out: Vec<Change>) {
+    let raw_a = a.nodes[at_a].kinds
+    let raw_b = b.nodes[at_b].kinds
+    // Nothing seen on one side (say, inside a list that was always empty) says nothing.
+    if raw_a == 0 || raw_b == 0 { return }
+    let ka = diff_kinds(raw_a)
+    let kb = diff_kinds(raw_b)
+    if raw_b & SEEN_NULL != 0 && raw_a & SEEN_NULL == 0 {
+        diff_put(mut out, path, true, if kb == 0 { "was ${diff_names(ka)}, now null" } else { "can now be null" })
+    } else if ka == 0 && kb != 0 {
+        diff_put(mut out, path, false, "was always null, now ${diff_names(kb)}")
+    } else if raw_a & SEEN_NULL != 0 && raw_b & SEEN_NULL == 0 {
+        diff_put(mut out, path, false, "no longer null")
+    }
+    if ka == 0 || kb == 0 { return }
+    // Integers fit where decimals were allowed.
+    let allowed = if ka & SEEN_FLOAT != 0 { ka | SEEN_INT } else { ka }
+    let gained = kb & ~allowed
+    let lost = ka & ~(if kb & SEEN_INT != 0 { kb | SEEN_FLOAT } else { kb })
+    if gained != 0 {
+        if lost == ka {
+            diff_put(mut out, path, true, "was ${diff_names(ka)}, now ${diff_names(kb)}")
+        } else {
+            diff_put(mut out, path, true, "can now also be ${diff_names(gained)}")
+        }
+    } else if lost != 0 && !(lost == SEEN_INT && kb & SEEN_FLOAT != 0) {
+        diff_put(mut out, path, false, "no longer ${diff_names(lost)}")
+    }
+    if ka & kb & SEEN_ARRAY != 0 {
+        let ea = a.nodes[at_a].elem
+        let eb = b.nodes[at_b].elem
+        if ea != 0 && eb != 0 { diff_at(mut a, ea, mut b, eb, "$path[]", mut out) }
+    }
+    if ka & kb & SEEN_OBJECT != 0 { diff_objects(mut a, at_a, mut b, at_b, path, mut out) }
+}
+
+priv fn diff_objects(mut a: Shapes, at_a: u64, mut b: Shapes, at_b: u64, path: str, mut out: Vec<Change>) {
+    // New ids are not new fields. One side may have too few keys to tell, so either is enough.
+    if !a.nodes[at_a].fields.is_empty() && !b.nodes[at_b].fields.is_empty() {
+        let da = lower_dict_value(mut a, at_a)
+        let db = lower_dict_value(mut b, at_b)
+        if da != 0 || db != 0 {
+            if da == 0 { da = diff_merged(mut a, at_a) }
+            if db == 0 { db = diff_merged(mut b, at_b) }
+            diff_at(mut a, da, mut b, db, "$path{}", mut out)
+            return
+        }
+    }
+    let all_a = a.nodes[at_a].objects
+    let all_b = b.nodes[at_b].objects
+    for i in 0..a.nodes[at_a].fields.len() {
+        let key = a.nodes[at_a].fields[i].key.clone()
+        let where_ = diff_key(path, key)
+        let optional = a.nodes[at_a].fields[i].seen < all_a
+        let j = shape_find(b.nodes[at_b], key)
+        if j == b.nodes[at_b].fields.len() {
+            if optional {
+                diff_put(mut out, where_, false, "optional field, not seen any more")
+            } else {
+                diff_put(mut out, where_, true, "removed")
+            }
+        } else {
+            let seen = b.nodes[at_b].fields[j].seen
+            if !optional && seen < all_b {
+                diff_put(mut out, where_, true, "can now be missing (${all_b - seen} of $all_b)")
+            } else if optional && seen == all_b {
+                diff_put(mut out, where_, false, "now always present")
+            }
+            let sa = a.nodes[at_a].fields[i].shape
+            let sb = b.nodes[at_b].fields[j].shape
+            diff_at(mut a, sa, mut b, sb, where_, mut out)
+        }
+    }
+    for j in 0..b.nodes[at_b].fields.len() {
+        let key = b.nodes[at_b].fields[j].key.clone()
+        if shape_find(a.nodes[at_a], key) == a.nodes[at_a].fields.len() {
+            let kinds = b.nodes[b.nodes[at_b].fields[j].shape].kinds
+            diff_put(mut out, diff_key(path, key), false, "new field, ${diff_names(diff_kinds(kinds))}")
+        }
+    }
+}
+
+/// All field values of the object at `shape` merged into a new node.
+priv fn diff_merged(mut s: Shapes, shape: u64) -> u64 {
+    let value = shapes_add(mut s)
+    for f in 0..s.nodes[shape].fields.len() {
+        let from = s.nodes[shape].fields[f].shape
+        shapes_merge(mut s, value, from)
+    }
+    value
+}

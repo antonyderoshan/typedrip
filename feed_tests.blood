@@ -1,0 +1,52 @@
+/// Tests that input arriving in pieces gives the same types as input read at once.
+namespace typedrip
+
+/// Feeds `src` in pieces of `size` bytes. Returns the types, or the message.
+priv fn fed(src: str, size: u64) -> str {
+    let shapes = Shapes.new()
+    let feed = Feed.new("in")
+    let b: [u8] = src
+    let at: u64 = 0
+    while at < b.len() {
+        let to = std.num.min(at + size, b.len())
+        feed.buf.push_bytes(b[at..to])
+        if feed.use_up(mut shapes, false) is .Some(msg) { return msg }
+        at = to
+    }
+    if feed.use_up(mut shapes, true) is .Some(msg) { return msg }
+    emit_ts(lower(shapes, "Root"))
+}
+
+priv fn same_in_pieces(src: str) -> bool {
+    let whole = fed(src, src.len() + 1)
+    for size in 1..src.len() + 2 {
+        if fed(src, size) != whole { return false }
+    }
+    true
+}
+
+test "pieces of any size give the same result" {
+    assert same_in_pieces("{\"a\":1}\n{\"a\":null,\"b\":\"é\"}\n\n{\"a\":2.5}")
+    assert same_in_pieces("{\"a\":1}\n{\"a\":[1,\n2],\n\"b\":2}\n{\"c\":1}\n")
+    assert same_in_pieces("[\n{\"a\":1},\n{\"b\":2}\n]\n")
+    assert same_in_pieces("\n\n{\"a\":\"x\\ny\"}\r\n{\"a\":1}\r\n")
+    assert same_in_pieces("1")
+    assert same_in_pieces("1\n\"x\"\n")
+}
+
+test "errors are the same in pieces and name the right line" {
+    for size in 1..30u64 {
+        assert fed("{\"a\":1}\n{\"a\":2}\n{\"a\":x}\n{}\n", size) == "typedrip: in:3:6: invalid JSON"
+        assert fed("{\"a\":1}\n{\"a\":", size) == "typedrip: in:2:6: unexpected end of input"
+        assert fed("[1,\nx]", size) == "typedrip: in:2:1: invalid JSON"
+        assert fed("", size) == "typedrip: in:1:1: unexpected end of input"
+    }
+}
+
+test "lines are dropped as they are used" {
+    let shapes = Shapes.new()
+    let feed = Feed.new("in")
+    feed.buf.push_str("{\"a\":1}\n{\"a\":2}\n{\"a\"")
+    assert feed.use_up(mut shapes, false).is_none()
+    assert feed.buf.len() == 4
+}
