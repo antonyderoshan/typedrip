@@ -1,0 +1,6 @@
+[
+  { "id": 1, "always": "a", "sometimesNull": null, "sometimesMissing": 10, "both": null, "onlyNull": null, "child": { "x": 1 }, "list": null },
+  { "id": 2, "always": "b", "sometimesNull": "text", "both": 2.5, "onlyNull": null, "child": null, "list": [1, 2] },
+  { "id": 3, "always": "c", "sometimesNull": null, "sometimesMissing": 30, "onlyNull": null, "child": { "x": 2, "y": null }, "list": [] },
+  { "id": 4, "always": "d", "sometimesNull": "more", "sometimesMissing": 40, "both": 7, "onlyNull": null, "list": [3], "rare": { "deep": [null, { "z": false }] } }
+]

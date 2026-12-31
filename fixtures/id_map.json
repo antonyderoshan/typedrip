@@ -1,0 +1,14 @@
+{
+  "5feceb66ffc86f38d952": {"name": "Device 0", "online": false, "battery": 100, "labels": {"room": "r0", "floor": "0"}},
+  "6b86b273ff34fce19d6b": {"name": "Device 1", "online": true, "battery": 55.5, "labels": {"room": "r1", "floor": "1"}, "lastError": {"code": 501, "message": "timeout"}},
+  "d4735e3a265e16eee03f": {"name": "Device 2", "online": true, "battery": 7, "labels": {"room": "r2", "floor": "0"}},
+  "4e07408562bedb8b60ce": {"name": "Device 3", "online": false, "battery": 100, "labels": {"room": "r3", "floor": "1"}},
+  "4b227777d4dd1fc61c6f": {"name": "Device 4", "online": true, "battery": 55.5, "labels": {"room": "r0", "floor": "0"}},
+  "ef2d127de37b942baad0": {"name": "Device 5", "online": true, "battery": 7, "labels": {"room": "r1", "floor": "1"}, "lastError": {"code": 505, "message": "timeout"}},
+  "e7f6c011776e8db7cd33": {"name": "Device 6", "online": false, "battery": 100, "labels": {"room": "r2", "floor": "0"}},
+  "7902699be42c8a8e46fb": {"name": "Device 7", "online": true, "battery": 55.5, "labels": {"room": "r3", "floor": "1"}},
+  "2c624232cdd221771294": {"name": "Device 8", "online": true, "battery": 7, "labels": {"room": "r0", "floor": "0"}},
+  "19581e27de7ced00ff1c": {"name": "Device 9", "online": false, "battery": 100, "labels": {"room": "r1", "floor": "1"}, "lastError": {"code": 509, "message": "timeout"}},
+  "4a44dc15364204a80fe8": {"name": "Device 10", "online": true, "battery": 55.5, "labels": {"room": "r2", "floor": "0"}},
+  "4fc82b26aecb47d2868c": {"name": "Device 11", "online": true, "battery": 7, "labels": {"room": "r3", "floor": "1"}}
+}

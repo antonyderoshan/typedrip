@@ -1,0 +1,5 @@
+{
+  "node": { "name": "root", "node": { "value": 1, "node": { "enabled": true, "node": { "items": [ { "node": { "items": [ { "node": { "leaf": "end" } }, { "node": { "leaf": null, "extra": 1 } } ] } } ] } } } },
+  "a": { "b": { "c": { "d": { "e": { "f": { "g": { "h": { "i": { "j": [[[[{ "k": 1.5 }]]]] } } } } } } } } },
+  "config": { "server": { "config": { "port": 80 } }, "client": { "config": { "timeout": 2.5, "retry": { "max": 3 } } } }
+}

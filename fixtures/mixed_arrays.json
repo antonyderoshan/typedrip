@@ -1,0 +1,11 @@
+{
+  "values": [1, "two", 3.5, true, null, { "four": 4 }, [5, 6]],
+  "ids": [17, "a-18", 19],
+  "maybeNumbers": [1, null, 2.5],
+  "matrix": [[1, 2], [3, 4.5], []],
+  "shapes": [{ "kind": "circle", "r": 2 }, { "kind": "rect", "w": 3, "h": 4.5 }, "unknown"],
+  "flagOrText": [false, "no", true],
+  "allNull": [null, null],
+  "nestedEmpty": [[], []],
+  "limits": { "maxI64": 9223372036854775807, "minI64": -9223372036854775808, "maxU64": 18446744073709551615, "exp": 6.02e23, "tiny": -1.5E-7, "wholeFloat": 1.0 }
+}
