@@ -1,0 +1,13 @@
+/// Tests for the command itself, run against an in-memory system.
+namespace typedrip
+
+test "languages are found by name and extension" {
+    assert Lang.from_name("typescript") == .Some(.Ts)
+    assert Lang.from_name("rs") == .Some(.Rust)
+    assert Lang.from_name("cobol") == .None
+}
+
+test "error positions count lines and columns from 1" {
+    assert line_col("ab\ncd", 0) == "1:1"
+    assert line_col("ab\ncd", 4) == "2:2"
+}
