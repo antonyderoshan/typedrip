@@ -1,0 +1,127 @@
+/// Tests for the Go emitter. The expected text was checked with gofmt, go vet and encoding/json.
+namespace typedrip
+
+priv fn go_test_field(key: str, move ty: Ty, optional: bool) -> Field {
+    Field { key: key.clone(), ty: move ty, optional }
+}
+
+/// The body of a struct with these fields, between its braces.
+priv fn go_test_body(move fields: Vec<Field>) -> str {
+    let m = Module { root_name: "T", root: .Ref("T"), decls: [Decl { name: "T", fields: move fields }] }
+    emit_go(m).replace("package main\n\ntype T struct {\n", "").replace("\n}\n", "")
+}
+
+test "go: sample module" {
+    assert emit_go(sample_module()) == r##"package main
+
+type Root []User
+
+type User struct {
+	ID       int64            `json:"id"`
+	FullName string           `json:"fullName"`
+	Score    *float64         `json:"score"`
+	Nick     *string          `json:"nick,omitempty"`
+	Bio      *string          `json:"bio,omitempty"`
+	Tags     []string         `json:"tags"`
+	Address  Address          `json:"address"`
+	Ref      any              `json:"ref"`
+	Counts   map[string]int64 `json:"counts"`
+	Extra    any              `json:"extra"`
+	Type     string           `json:"type"`
+	Class    bool             `json:"class"`
+	OddKey   string           `json:"-"` // JSON key: "@odd key\"\\"
+	X2fa     bool             `json:"2fa"`
+	Empty    *int64           `json:"-"` // JSON key: ""
+	UserID   int64            `json:"user_id"`
+	UserID2  int64            `json:"userId"`
+	X日本      *string          `json:"日本,omitempty"`
+}
+
+type Address struct {
+	Zip string `json:"zip"`
+}
+
+type Empty struct{}
+"##
+}
+
+test "go: roots without a struct" {
+    assert emit_go(Module { root_name: "Root", root: .Int, decls: [] }) == "package main\n\ntype Root int64\n"
+    let nullable = Module { root_name: "Root", root: .Nullable(.Dict(.List(.Nullable(.Str)))), decls: [] }
+    assert emit_go(nullable) == "package main\n\ntype Root map[string][]*string\n"
+    let reserved = Module { root_name: "string", root: .List(.Str), decls: [] }
+    assert emit_go(reserved) == "package main\n\ntype String []string\n"
+}
+
+test "go: a root alias avoids decl names" {
+    let m = Module { root_name: "Root", root: .List(.Ref("Root")), decls: [Decl { name: "Root", fields: [] }] }
+    assert emit_go(m) == "package main\n\ntype Root2 []Root\n\ntype Root struct{}\n"
+}
+
+test "go: reserved decl names change everywhere" {
+    let m = Module {
+        root_name: "error",
+        root: .Ref("error"),
+        decls: [
+            Decl { name: "error", fields: [go_test_field("next", .List(.Ref("error")), false)] },
+            Decl { name: "Error", fields: [] },
+        ],
+    }
+    assert emit_go(m) == "package main\n\ntype Error2 struct {\n\tNext []Error2 `json:\"next\"`\n}\n\ntype Error struct{}\n"
+}
+
+test "go: only fields that close a cycle become pointers" {
+    let m = Module {
+        root_name: "A",
+        root: .Ref("A"),
+        decls: [
+            Decl { name: "A", fields: [go_test_field("b", .Ref("B"), false)] },
+            Decl {
+                name: "B",
+                fields: [
+                    go_test_field("a", .Ref("A"), false),
+                    go_test_field("c", .Ref("C"), false),
+                    go_test_field("l", .List(.Ref("B")), false),
+                ],
+            },
+            Decl { name: "C", fields: [] },
+        ],
+    }
+    let out = emit_go(m)
+    assert out.contains("\tB B `json")
+    assert out.contains("\tA *A  `json")
+    assert out.contains("\tC C   `json")
+    assert out.contains("\tL []B `json")
+}
+
+test "go: field names" {
+    assert go_field_name("HTTPServer_url") == "HTTPServerURL"
+    assert go_field_name("user ids") == "UserIDs"
+    assert go_field_name("2fa") == "X2fa"
+    assert go_field_name("") == "Empty"
+    assert go_field_name("-") == "Field"
+    assert go_field_name("café_id") == "CaféID"
+    assert go_field_name("état") == "État"
+    assert go_field_name("日本") == "X日本"
+    assert go_field_name("😀") == "Field"
+}
+
+test "go: numbered names never repeat" {
+    let used: Map<str, u64> = Map.new()
+    let names = [go_unique(n.clone(), mut used) for n in ["ID", "ID2", "ID", "ID", "ID2", "V2", "V2"]]
+    assert std.text.join(names, " ") == "ID ID2 ID3 ID4 ID2_2 V2 V2_2"
+}
+
+test "go: keys a json tag can spell" {
+    for k in ["a", "-", " ", "a b", "!#$%&()*+-./:;<=>?@[]^_{|}~ ", "日本", "é", "٣"] { assert go_tag_can_spell(k) }
+    for k in ["", "a,b", "'", "\"", "\\", "`", "\n", "\t", "\u{7f}", "😀", "ना", "\u{a0}"] {
+        assert !go_tag_can_spell(k)
+    }
+}
+
+test "go: dash key and escaped comments" {
+    assert go_test_body([go_test_field("-", .Int, false)]) == "\tField int64 `json:\"-,\"`"
+    assert go_test_body([go_test_field("-", .Int, true)]) == "\tField *int64 `json:\"-,omitempty\"`"
+    let odd = go_test_body([go_test_field("a\n\"\u{202e}😀é", .Int, false)])
+    assert odd == "\tAÉ int64 `json:\"-\"` // JSON key: \"a\\n\\\"\\u202e\\U0001f600é\""
+}
