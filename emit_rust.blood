@@ -1,0 +1,406 @@
+/// Rust output: serde structs, untagged enums for unions, and a root alias.
+namespace typedrip
+
+/// Names and enums shared by the whole file while it is being printed.
+priv struct RustOut {
+    /// Finished items, each followed by a newline.
+    body: str,
+    /// Enums met while printing the current item; printed right after it.
+    enums: str,
+    /// Decl name in the module to its name in Rust.
+    names: Map<str, str>,
+    /// Decl name to its number of required fields.
+    required: Map<str, u64>,
+    /// Every type name in use.
+    taken: Set<str>,
+    /// Variant payload types, joined, to the name of the enum that has them.
+    unions: Map<str, str>,
+    /// Decls that contain themselves by value, so that they need a `Box`.
+    cyclic: Set<str>,
+    uses_map: bool,
+    uses_serde: bool,
+}
+
+/// One variant of a generated enum: its source type and the Rust type it holds.
+priv struct RustVariant { ty: Ty, text: str }
+
+/// Prints `m` as Rust source that needs the `serde` (with `derive`) and `serde_json` crates.
+pub fn emit_rust(m: Module) -> str {
+    let names = rust_decl_names(m.decls)
+    let taken: Set<str> = Set.new<str>()
+    let required: Map<str, u64> = Map.new<str, u64>()
+    for d in m.decls {
+        if names.get_view(d.name) is .Some(n) { taken.insert(n.to_owned()) }
+        let count: u64 = 0
+        for f in d.fields { if !f.optional { count += 1 } }
+        required.insert(d.name.clone(), count)
+    }
+    let out = RustOut {
+        body: "",
+        enums: "",
+        names: move names,
+        required: move required,
+        taken: move taken,
+        unions: Map.new<str, str>(),
+        cyclic: rust_cyclic(m.decls),
+        uses_map: false,
+        uses_serde: !m.decls.is_empty(),
+    }
+    let root_is_decl = if m.root is .Ref(name) { name == m.root_name } else { false }
+    if !root_is_decl {
+        let alias = rust_claim(mut out.taken, rust_type_base(m.root_name), "")
+        let ty = rust_ty(mut out, m.root, alias, "", "", false)
+        out.body.push("\npub type ")
+        out.body.push(alias)
+        out.body.push(" = ")
+        out.body.push(ty)
+        out.body.push(";\n")
+        rust_flush_enums(mut out)
+    }
+    for d in m.decls { rust_struct(mut out, d) }
+    let res = ""
+    if out.uses_serde { res.push("use serde::{Deserialize, Serialize};\n") }
+    if out.uses_map { res.push("use std::collections::HashMap;\n") }
+    // Every item starts with a blank line; drop it when there are no imports.
+    res.push(if res.is_empty() { out.body[1..out.body.len()] } else { out.body[0..out.body.len()] })
+    res
+}
+
+priv fn rust_struct(mut out: RustOut, d: Decl) {
+    let name = rust_decl_name(out, d.name)
+    let recursive = out.cyclic.contains(d.name)
+    out.body.push("\n#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]\npub struct ")
+    out.body.push(name)
+    if d.fields.is_empty() {
+        out.body.push(" {}\n")
+        return
+    }
+    out.body.push(" {\n")
+    let idents = rust_field_names(d.fields)
+    for i in 0..d.fields.len() {
+        let f: view Field = d.fields[i]
+        let ident: view str = idents[i]
+        if ident != f.key {
+            let lit = ""
+            rust_escape(mut lit, f.key)
+            // `rustfmt` keeps the attribute on one line up to this length.
+            let long = lit.len() > 74
+            out.body.push(if long { "    #[serde(\n        rename = \"" } else { "    #[serde(rename = \"" })
+            out.body.push(lit)
+            out.body.push(if long { "\"\n    )]\n" } else { "\")]\n" })
+        }
+        if f.optional {
+            out.body.push("    #[serde(default, skip_serializing_if = \"Option::is_none\")]\n")
+        }
+        let ty = rust_ty(mut out, f.ty, name, f.key, "", recursive)
+        let wrap = f.optional && !(f.ty is .Nullable(_))
+        let start = out.body.len()
+        out.body.push("    pub ")
+        if rust_is_keyword(ident) { out.body.push("r#") }
+        out.body.push(ident)
+        // `rustfmt` moves the type to its own line when this one passes 100 columns.
+        let width = out.body.len() - start + ty.len() + (if wrap { 11 } else { 3 })
+        out.body.push(if width > 100 { ":\n        " } else { ": " })
+        if wrap { out.body.push("Option<") }
+        out.body.push(ty)
+        out.body.push(if wrap { ">,\n" } else { ",\n" })
+    }
+    out.body.push("}\n")
+    rust_flush_enums(mut out)
+}
+
+priv fn rust_flush_enums(mut out: RustOut) {
+    out.body.push(out.enums)
+    out.enums.clear()
+}
+
+/// The Rust type for `t`. A union in it is named after `owner`, `key` and `suffix`.
+/// `inline` says that the value is stored in place, so a recursive struct needs a `Box`.
+priv fn rust_ty(mut out: RustOut, t: Ty, owner: str, key: str, suffix: str, inline: bool) -> str {
+    match t {
+        .Any => "serde_json::Value"
+        .Bool => "bool"
+        .Int => "i64"
+        .Float => "f64"
+        .Str => "String"
+        .List(of) => "Vec<${rust_ty(mut out, of, owner, key, "${suffix}Item", false)}>"
+        .Dict(of) => {
+            out.uses_map = true
+            "HashMap<String, ${rust_ty(mut out, of, owner, key, "${suffix}Value", false)}>"
+        }
+        .Nullable(of) => "Option<${rust_ty(mut out, of, owner, key, suffix, inline)}>"
+        .Ref(name) => {
+            let n = rust_decl_name(out, name)
+            if inline && out.cyclic.contains(name) { "Box<$n>" } else { n }
+        }
+        .Union(of) => rust_union(mut out, of, owner, key, suffix)
+    }
+}
+
+/// The enum for these alternatives, printed the first time they are met.
+priv fn rust_union(mut out: RustOut, of: Vec<Ty>, owner: str, key: str, suffix: str) -> str {
+    let vs: Vec<RustVariant> = []
+    for t in of {
+        vs.push(RustVariant { ty: t.clone(), text: rust_ty(mut out, t, owner, key, suffix, true) })
+    }
+    let required: view Map<str, u64> = out.required
+    vs.sort_by({ (a: RustVariant, b: RustVariant) -> Ordering =>
+        let c = rust_order(required, a.ty, b.ty)
+        if c == .Equal { a.text.cmp(b.text) } else { c }
+    })
+    let id = ""
+    for v in vs {
+        id.push(v.text)
+        id.push("|")
+    }
+    if out.unions.get_view(id) is .Some(name) { return name.to_owned() }
+
+    let base = "$owner${pascal(key)}$suffix"
+    if base == owner { base.push("Value") }
+    let name = rust_claim(mut out.taken, base, "")
+    out.uses_serde = true
+    out.enums.push("\n#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]\n#[serde(untagged)]\npub enum ")
+    out.enums.push(name)
+    out.enums.push(" {\n")
+    let used: Set<str> = Set.new<str>()
+    for i in 0..vs.len() {
+        if i > 0 && vs[i].text == vs[i - 1].text { continue }
+        let label = rust_claim(mut used, rust_label(out, vs[i].ty), "")
+        out.enums.push("    ")
+        out.enums.push(label)
+        out.enums.push("(")
+        out.enums.push(vs[i].text)
+        out.enums.push("),\n")
+    }
+    out.enums.push("}\n")
+    out.unions.insert(move id, name.clone())
+    name
+}
+
+/// A variant name: `Int`, `StringList`, `FloatMap`, or the struct's own name.
+priv fn rust_label(out: RustOut, t: Ty) -> str {
+    match t {
+        .Any => "Any"
+        .Bool => "Bool"
+        .Int => "Int"
+        .Float => "Float"
+        .Str => "String"
+        .List(of) => "${rust_label(out, of)}List"
+        .Dict(of) => "${rust_label(out, of)}Map"
+        .Nullable(of) => "Nullable${rust_label(out, of)}"
+        .Ref(name) => rust_decl_name(out, name)
+        .Union(_) => "Mixed"
+    }
+}
+
+/// The order to try variants in: `serde` takes the first that fits, so strict types go first.
+/// Lists go before structs because `serde` also reads a struct from an array.
+priv fn rust_order(required: Map<str, u64>, a: Ty, b: Ty) -> Ordering {
+    match (a, b) {
+        (.List(x), .List(y)) => rust_order(required, x, y)
+        (.Dict(x), .Dict(y)) => rust_order(required, x, y)
+        (.Nullable(x), .Nullable(y)) => rust_order(required, x, y)
+        (.Ref(x), .Ref(y)) => (required.lookup(y) ?? 0).cmp(required.lookup(x) ?? 0)
+        _ => rust_rank(a).cmp(rust_rank(b))
+    }
+}
+
+priv fn rust_rank(t: Ty) -> u64 {
+    match t {
+        .Bool => 0
+        .Int => 1
+        .Float => 2
+        .Str => 3
+        .List(_) => 4
+        .Ref(_) => 5
+        .Dict(_) => 6
+        .Union(_) => 7
+        .Nullable(_) => 8
+        .Any => 9
+    }
+}
+
+priv fn rust_decl_name(out: RustOut, name: str) -> str {
+    if out.names.get_view(name) is .Some(n) { n.to_owned() } else { name.clone() }
+}
+
+/// Rust names for the decls. Names that Rust or this file's imports need get a suffix.
+priv fn rust_decl_names(decls: Vec<Decl>) -> Map<str, str> {
+    let taken: Set<str> = Set.new<str>()
+    let names: Map<str, str> = Map.new<str, str>()
+    for d in decls {
+        if !rust_is_reserved_type(d.name) {
+            taken.insert(d.name.clone())
+            names.insert(d.name.clone(), d.name.clone())
+        }
+    }
+    for d in decls {
+        if rust_is_reserved_type(d.name) {
+            names.insert(d.name.clone(), rust_claim(mut taken, rust_type_base(d.name), ""))
+        }
+    }
+    names
+}
+
+priv fn rust_type_base(name: str) -> str {
+    if name.is_empty() { return "Root" }
+    if rust_is_reserved_type(name) { "${name}Type" } else { name.clone() }
+}
+
+priv fn rust_is_reserved_type(name: str) -> bool {
+    match name {
+        "Self" | "String" | "Vec" | "Option" | "Box" | "HashMap" | "Serialize" | "Deserialize" => true
+        _ => false
+    }
+}
+
+/// Adds `base` to `taken`, or `base`, `sep` and the first free number from 2 up.
+priv fn rust_claim(mut taken: Set<str>, base: str, sep: str) -> str {
+    let name = base.clone()
+    let n: u64 = 2
+    while !taken.insert(name.clone()) {
+        name = if base.ends_with("_") { "$base$n" } else { "$base$sep$n" }
+        n += 1
+    }
+    name
+}
+
+/// Unique field names, without `r#`. A key that is already a good name always keeps it.
+priv fn rust_field_names(fields: Vec<Field>) -> Vec<str> {
+    let taken: Set<str> = Set.new<str>()
+    let bases: Vec<str> = []
+    for f in fields {
+        let base = rust_field_base(f.key)
+        if base == f.key { taken.insert(base.clone()) }
+        bases.push(move base)
+    }
+    let out: Vec<str> = []
+    for i in 0..fields.len() {
+        out.push(if bases[i] == fields[i].key { bases[i].clone() } else { rust_claim(mut taken, bases[i], "_") })
+    }
+    out
+}
+
+priv fn rust_field_base(key: str) -> str {
+    let s = snake(key)
+    if s.is_empty() { return "field" }
+    let c = s.byte(0)
+    if c >= '0' && c <= '9' { return "_$s" }
+    // These cannot be written as raw identifiers.
+    if s == "self" || s == "super" || s == "crate" { s.push("_") }
+    s
+}
+
+/// Keywords in any edition that can be written with `r#`.
+priv fn rust_is_keyword(s: str) -> bool {
+    match s {
+        "as" | "async" | "await" | "break" | "const" | "continue" | "dyn" | "else" | "enum" => true
+        "extern" | "false" | "fn" | "for" | "if" | "impl" | "in" | "let" | "loop" | "match" => true
+        "mod" | "move" | "mut" | "pub" | "ref" | "return" | "static" | "struct" | "trait" => true
+        "true" | "type" | "unsafe" | "use" | "where" | "while" | "abstract" | "become" => true
+        "box" | "do" | "final" | "gen" | "macro" | "override" | "priv" | "try" | "typeof" => true
+        "unsized" | "virtual" | "yield" => true
+        _ => false
+    }
+}
+
+/// Appends `s` as the inside of a Rust string literal. Invisible and text-direction
+/// characters are escaped too: `rustc` refuses some of them in a literal.
+priv fn rust_escape(mut out: str, s: str) {
+    let b: [u8] = s
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        if c >= ' ' && c != '"' && c != '\\' && c != 127 && c != 0xC2 && c != 0xE2 && c != 0xEF {
+            i += 1
+            continue
+        }
+        let d = std.text.decode_char(s, i)
+        let u: u32 = d.c
+        let hidden = u < 32 || (u >= 127 && u < 160) || (u >= 0x200B && u <= 0x200F)
+            || (u >= 0x2028 && u <= 0x202E) || (u >= 0x2060 && u <= 0x206F) || u == 0xFEFF
+        if hidden || u == 34 || u == 92 {
+            out.push(s[from..i])
+            match u {
+                9 => out.push("\\t")
+                10 => out.push("\\n")
+                13 => out.push("\\r")
+                34 => out.push("\\\"")
+                92 => out.push("\\\\")
+                _ => {
+                    out.push("\\u{")
+                    rust_push_hex(mut out, u)
+                    out.push("}")
+                }
+            }
+            from = i + d.len
+        }
+        i += d.len
+    }
+    out.push(s[from..s.len()])
+}
+
+priv fn rust_push_hex(mut out: str, u: u32) {
+    if u >= 16 { rust_push_hex(mut out, u / 16) }
+    let d = (u % 16).to_u8()
+    out.push_byte(if d < 10 { '0' + d } else { 'a' + (d - 10) })
+}
+
+/// The decls on a by-value cycle: what is left after peeling off, again and again, those
+/// that hold no other remaining decl, and then those that no remaining decl holds.
+priv fn rust_cyclic(decls: Vec<Decl>) -> Set<str> {
+    let index: Map<str, u64> = Map.new<str, u64>()
+    for i in 0..decls.len() { index.insert(decls[i].name.clone(), i) }
+    let holds: Vec<Vec<u64>> = []
+    let held_by: Vec<Vec<u64>> = []
+    for _ in decls { held_by.push([]) }
+    for i in 0..decls.len() {
+        let to: Vec<u64> = []
+        for f in decls[i].fields { rust_inline_refs(index, f.ty, mut to) }
+        for j in to { held_by[j].push(i) }
+        holds.push(move to)
+    }
+    let left: Vec<bool> = Vec.filled(decls.len(), true)
+    rust_peel(mut left, holds, held_by)
+    rust_peel(mut left, held_by, holds)
+    let out: Set<str> = Set.new<str>()
+    for i in 0..decls.len() {
+        if left[i] { out.insert(decls[i].name.clone()) }
+    }
+    out
+}
+
+/// Clears `left` for every node whose `next` edges all lead to cleared nodes.
+priv fn rust_peel(mut left: Vec<bool>, next: Vec<Vec<u64>>, prev: Vec<Vec<u64>>) {
+    let open: Vec<u64> = []
+    let ready: Vec<u64> = []
+    for i in 0..next.len() {
+        let n: u64 = 0
+        for j in next[i] { if left[j] { n += 1 } }
+        open.push(n)
+        if left[i] && n == 0 { ready.push(i) }
+    }
+    let at: u64 = 0
+    while at < ready.len() {
+        let i = ready[at]
+        at += 1
+        left[i] = false
+        for p in prev[i] {
+            if left[p] {
+                open[p] -= 1
+                if open[p] == 0 { ready.push(p) }
+            }
+        }
+    }
+}
+
+/// Adds the decls that a value of type `t` holds in place, not behind a `Vec` or a map.
+priv fn rust_inline_refs(index: Map<str, u64>, t: Ty, mut to: Vec<u64>) {
+    match t {
+        .Ref(name) => { if index.get_view(name) is .Some(i) { to.push(i) } }
+        .Nullable(of) => rust_inline_refs(index, of, mut to)
+        .Union(of) => { for x in of { rust_inline_refs(index, x, mut to) } }
+        _ => {}
+    }
+}
