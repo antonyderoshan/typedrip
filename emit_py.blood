@@ -1,0 +1,205 @@
+/// Python output: `TypedDict`s describing the value that `json.loads` returns.
+/// The result imports on Python 3.11+ and needs only `typing`.
+namespace typedrip
+
+/// Prints `m` as a Python module: one `TypedDict` per `Decl`, then the root alias if one is needed.
+pub fn emit_py(m: Module) -> str {
+    let names: Set<str> = Set.new()
+    let any = py_uses(m.root, false)
+    let optional = false
+    for d in m.decls {
+        names.insert(d.name.clone())
+        for f in d.fields {
+            any = any || py_uses(f.ty, false)
+            optional = optional || f.optional
+        }
+    }
+    let alias = match m.root {
+        .Ref(name) => name != m.root_name,
+        _ => true,
+    }
+
+    let imports: Vec<str> = []
+    if any { imports.push("Any") }
+    if optional { imports.push("NotRequired") }
+    if alias { imports.push("TypeAlias") }
+    if !m.decls.is_empty() { imports.push("TypedDict") }
+
+    let out = ""
+    if !imports.is_empty() {
+        out.push("from typing import ")
+        out.push(std.text.join(imports, ", "))
+        out.push("\n")
+    }
+    for d in m.decls {
+        out.push("\n\n")
+        if py_class_ok(d, names) { py_class(mut out, d) } else { py_call(mut out, d) }
+    }
+    if alias {
+        out.push(if m.decls.is_empty() { "\n" } else { "\n\n" })
+        py_name(mut out, m.root_name)
+        out.push(": TypeAlias = ")
+        // Every class exists by now, so nothing needs quotes.
+        py_type(mut out, m.root)
+        out.push("\n")
+    }
+    out
+}
+
+/// `class Name(TypedDict): ...`
+priv fn py_class(mut out: str, d: Decl) {
+    out.push("class ")
+    py_name(mut out, d.name)
+    out.push("(TypedDict):\n")
+    if d.fields.is_empty() { out.push("    pass\n") }
+    for f in d.fields {
+        out.push("    ")
+        out.push(f.key)
+        out.push(": ")
+        py_field_type(mut out, f)
+        out.push("\n")
+    }
+}
+
+/// `Name = TypedDict("Name", {...})`, which takes any string as a key.
+priv fn py_call(mut out: str, d: Decl) {
+    py_name(mut out, d.name)
+    out.push(" = TypedDict(\n    \"")
+    py_name(mut out, d.name)
+    out.push("\",\n    {\n")
+    for f in d.fields {
+        out.push("        ")
+        py_string(mut out, f.key)
+        out.push(": ")
+        py_field_type(mut out, f)
+        out.push(",\n")
+    }
+    out.push("    },\n)\n")
+}
+
+/// Whether class syntax keeps every key exact and every annotation meaning what it says.
+priv fn py_class_ok(d: Decl, names: Set<str>) -> bool {
+    for f in d.fields {
+        // A field named `str` or `Address` would hide that type from checkers in the class body.
+        if !py_plain_ident(f.key) || py_reserved(f.key) || names.contains(f.key) { return false }
+    }
+    true
+}
+
+/// An ASCII identifier that Python leaves alone. `__x` is mangled in a class body, and
+/// non-ASCII identifiers are NFKC-normalised, so both are refused.
+priv fn py_plain_ident(key: str) -> bool {
+    let b: [u8] = key
+    if b.len() == 0 || key.starts_with("__") { return false }
+    for i in 0..b.len() {
+        let c = b[i]
+        let letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+        if !letter && (i == 0 || c < '0' || c > '9') { return false }
+    }
+    true
+}
+
+/// Python keywords, and the names this emitter uses in types.
+priv fn py_reserved(name: str) -> bool {
+    match name {
+        "False" | "None" | "True" | "and" | "as" | "assert" | "async" | "await" | "break" | "class" | "continue" | "def" | "del" | "elif" | "else" | "except" | "finally" | "for" | "from" | "global" | "if" | "import" | "in" | "is" | "lambda" | "nonlocal" | "not" | "or" | "pass" | "raise" | "return" | "try" | "while" | "with" | "yield" => true,
+        "Any" | "NotRequired" | "TypeAlias" | "TypedDict" | "bool" | "dict" | "float" | "int" | "list" | "str" => true,
+        _ => false,
+    }
+}
+
+/// A type's name. `None` becomes `None_`, which no PascalCase name can equal.
+priv fn py_name(mut out: str, name: str) {
+    out.push(name)
+    if py_reserved(name) { out.push("_") }
+}
+
+/// A field's type. One that names a class is quoted whole: the class may come later,
+/// and `"A" | None` with only the name quoted raises `TypeError` on import.
+priv fn py_field_type(mut out: str, f: Field) {
+    let quote = py_uses(f.ty, true)
+    if f.optional { out.push("NotRequired[") }
+    if quote { out.push("\"") }
+    py_type(mut out, f.ty)
+    if quote { out.push("\"") }
+    if f.optional { out.push("]") }
+}
+
+priv fn py_type(mut out: str, t: Ty) {
+    match t {
+        .Any => out.push("Any"),
+        .Bool => out.push("bool"),
+        .Int => out.push("int"),
+        .Float => out.push("float"),
+        .Str => out.push("str"),
+        .List(of) => {
+            out.push("list[")
+            py_type(mut out, of)
+            out.push("]")
+        },
+        .Dict(of) => {
+            out.push("dict[str, ")
+            py_type(mut out, of)
+            out.push("]")
+        },
+        .Nullable(of) => {
+            py_type(mut out, of)
+            out.push(" | None")
+        },
+        .Ref(name) => py_name(mut out, name),
+        .Union(of) => {
+            for i in 0..of.len() {
+                if i > 0 { out.push(" | ") }
+                py_type(mut out, of[i])
+            }
+        },
+    }
+}
+
+/// Whether `t` mentions a `Ref` (when `refs`) or `Any` (when not) at any depth.
+priv fn py_uses(t: Ty, refs: bool) -> bool {
+    match t {
+        .Any => !refs,
+        .Ref(_) => refs,
+        .Bool | .Int | .Float | .Str => false,
+        .List(of) => py_uses(of, refs),
+        .Dict(of) => py_uses(of, refs),
+        .Nullable(of) => py_uses(of, refs),
+        .Union(of) => {
+            for u in of {
+                if py_uses(u, refs) { return true }
+            }
+            false
+        },
+    }
+}
+
+/// A double-quoted literal. Non-ASCII text stays as it is, since Python source is UTF-8.
+priv fn py_string(mut out: str, s: str) {
+    let b: [u8] = s
+    let hex = "0123456789abcdef"
+    let from: u64 = 0
+    out.push("\"")
+    for i in 0..b.len() {
+        let c = b[i]
+        if c >= ' ' && c != '"' && c != '\\' && c != 127 { continue }
+        out.push(s[from..i])
+        from = i + 1
+        match c {
+            '"' => out.push("\\\""),
+            '\\' => out.push("\\\\"),
+            '\n' => out.push("\\n"),
+            '\r' => out.push("\\r"),
+            '\t' => out.push("\\t"),
+            _ => {
+                out.push("\\x")
+                let hi = (c >> 4).to_u64()
+                let lo = (c & 15).to_u64()
+                out.push(hex[hi..hi + 1])
+                out.push(hex[lo..lo + 1])
+            },
+        }
+    }
+    out.push(s[from..b.len()])
+    out.push("\"")
+}
