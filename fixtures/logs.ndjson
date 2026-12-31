@@ -1,0 +1,5 @@
+{"ts":"2026-05-01T00:00:00.001Z","level":"info","msg":"server started","port":8080,"pid":4121}
+{"ts":"2026-05-01T00:00:01.120Z","level":"info","msg":"request","req":{"method":"GET","path":"/health","ms":0.8},"status":200}
+{"ts":"2026-05-01T00:00:02.480Z","level":"warn","msg":"slow request","req":{"method":"POST","path":"/v1/items","ms":1520},"status":201,"user":"u_17"}
+{"ts":"2026-05-01T00:00:03.007Z","level":"error","msg":"upstream failed","err":{"code":"ECONNRESET","retry":true,"stack":["a.go:10","b.go:22"]},"status":502,"user":null}
+{"ts":"2026-05-01T00:00:04.900Z","level":"info","msg":"shutdown","signal":"SIGTERM"}

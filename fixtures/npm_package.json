@@ -1,0 +1,16 @@
+{
+  "name": "@example/widget",
+  "version": "2.4.1",
+  "private": false,
+  "type": "module",
+  "main": "./dist/index.js",
+  "bin": { "widget": "./bin/widget.js" },
+  "exports": { ".": { "import": "./dist/index.js", "types": "./dist/index.d.ts" }, "./package.json": "./package.json" },
+  "scripts": { "build": "tsc -p .", "test": "node --test", "lint:fix": "eslint --fix ." },
+  "dependencies": { "@example/core": "^1.0.0", "left-pad-sample": "~1.3.0" },
+  "devDependencies": { "typescript": "^5.0.0" },
+  "engines": { "node": ">=20" },
+  "files": ["dist", "bin"],
+  "keywords": [],
+  "repository": { "type": "git", "url": "git+https://git.example.com/widget.git" }
+}

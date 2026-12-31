@@ -1,0 +1,10 @@
+{
+  "type": "FeatureCollection",
+  "bbox": [-10.0, -10.0, 10.0, 10.0],
+  "features": [
+    { "type": "Feature", "id": "pt-1", "geometry": { "type": "Point", "coordinates": [2.5, 4] }, "properties": { "name": "Marker", "rank": 1 } },
+    { "type": "Feature", "id": "ln-1", "geometry": { "type": "LineString", "coordinates": [[0, 0], [1.5, 1.5], [3, 1]] }, "properties": { "name": "Path", "lengthKm": 3.7 } },
+    { "type": "Feature", "id": 3, "geometry": { "type": "Polygon", "coordinates": [[[0, 0], [4, 0], [4, 4], [0, 4], [0, 0]]] }, "properties": { "name": "Area", "tags": ["park", "public"] } },
+    { "type": "Feature", "id": "none", "geometry": null, "properties": null }
+  ]
+}

@@ -1,0 +1,42 @@
+{
+  "page": 1,
+  "per_page": 3,
+  "total": 1204,
+  "next": "https://api.example.com/v1/users?page=2",
+  "data": [
+    {
+      "id": 101,
+      "username": "sample_one",
+      "fullName": "Sample Person One",
+      "email": "one@example.com",
+      "verified": true,
+      "score": 87.5,
+      "roles": ["admin", "editor"],
+      "address": { "street": "1 Test Lane", "city": "Exampleton", "geo": { "lat": 12.97, "lng": 77.59 } },
+      "last_login": "2026-03-01T09:30:00Z"
+    },
+    {
+      "id": 102,
+      "username": "sample_two",
+      "fullName": "Sample Person Two",
+      "email": "two@example.com",
+      "verified": false,
+      "score": 64,
+      "roles": [],
+      "address": { "street": "2 Test Lane", "city": "Exampleton", "geo": { "lat": 13, "lng": 77.6 } },
+      "last_login": null
+    },
+    {
+      "id": 103,
+      "username": "sample_three",
+      "fullName": "Sample Person Three",
+      "email": "three@example.com",
+      "verified": true,
+      "score": 91.25,
+      "roles": ["viewer"],
+      "address": { "street": "3 Test Lane", "city": "Mocksville", "geo": { "lat": -33.86, "lng": 151.2 } },
+      "last_login": "2026-03-02T18:05:11Z",
+      "referrer": "newsletter"
+    }
+  ]
+}
