@@ -1,0 +1,127 @@
+/// The language-neutral module that `lower` produces and every emitter prints.
+namespace typedrip
+
+/// The type of one JSON position.
+@derive(std.Eq, std.Show)
+pub enum Ty {
+    /// Nothing is known (only `null` or empty arrays were seen).
+    Any,
+    Bool,
+    /// Every number seen was an integer that fits in `i64`.
+    Int,
+    Float,
+    Str,
+    List { of: Ty },
+    /// A JSON object used as a dictionary, with `str` keys.
+    Dict { of: Ty },
+    /// `null` was seen as well as `of`. Never nested, never around `Any`.
+    Nullable { of: Ty },
+    /// A `Decl` in the same module, by its exact name.
+    Ref { name: str },
+    /// Two or more distinct types, none of them `Any`, `Nullable` or `Union`.
+    Union { of: Vec<Ty> },
+}
+
+/// One key of an object.
+@derive(std.Eq, std.Show)
+pub struct Field {
+    /// The decoded JSON key, exactly as in the data: may be empty, or not an identifier.
+    key: str,
+    ty: Ty,
+    /// The key was missing from at least one object.
+    optional: bool,
+}
+
+/// One named object type. Names are unique PascalCase ASCII identifiers.
+@derive(std.Eq, std.Show)
+pub struct Decl {
+    name: str,
+    fields: Vec<Field>,
+}
+
+/// Everything to print. `decls` are parents first; `Ref`s may point either way.
+/// When `root` is `Ref { name: root_name }`, no alias is needed for it;
+/// otherwise emitters print an alias called `root_name`.
+@derive(std.Eq, std.Show)
+pub struct Module {
+    root_name: str,
+    root: Ty,
+    decls: Vec<Decl>,
+}
+
+/// Splits a key into lowercase ASCII words: `userID_v2-x` gives `user`, `id`, `v2`, `x`.
+/// Non-ASCII and punctuation separate words, so the result can be empty.
+pub fn words(key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let b: [u8] = key
+    let cur = ""
+    for i in 0..b.len() {
+        let c = b[i]
+        let upper = c >= 'A' && c <= 'Z'
+        let alnum = upper || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+        if !alnum {
+            if !cur.is_empty() { out.push(std.mem.take(mut cur)) }
+        } else {
+            if upper && !cur.is_empty() {
+                let p = b[i - 1]
+                let prev_upper = p >= 'A' && p <= 'Z'
+                let next_lower = i + 1 < b.len() && b[i + 1] >= 'a' && b[i + 1] <= 'z'
+                if !prev_upper || next_lower { out.push(std.mem.take(mut cur)) }
+            }
+            cur.push_byte(if upper { c + 32 } else { c })
+        }
+    }
+    if !cur.is_empty() { out.push(move cur) }
+    out
+}
+
+/// `user_id` gives `UserId`. Empty when the key has no ASCII letters or digits; may start with a digit.
+pub fn pascal(key: str) -> str {
+    let out = ""
+    for w in words(key) {
+        let b: [u8] = w
+        for i in 0..b.len() {
+            let c = b[i]
+            out.push_byte(if i == 0 && c >= 'a' && c <= 'z' { c - 32 } else { c })
+        }
+    }
+    out
+}
+
+/// `userID` gives `user_id`. Empty when the key has no ASCII letters or digits; may start with a digit.
+pub fn snake(key: str) -> str { std.text.join(words(key), "_") }
+
+/// A module that uses every feature an emitter must handle. For tests.
+pub fn sample_module() -> Module {
+    Module {
+        root_name: "Root",
+        root: .List(.Ref("User")),
+        decls: [
+            Decl {
+                name: "User",
+                fields: [
+                    Field { key: "id", ty: .Int, optional: false },
+                    Field { key: "fullName", ty: .Str, optional: false },
+                    Field { key: "score", ty: .Nullable(.Float), optional: false },
+                    Field { key: "nick", ty: .Str, optional: true },
+                    Field { key: "bio", ty: .Nullable(.Str), optional: true },
+                    Field { key: "tags", ty: .List(.Str), optional: false },
+                    Field { key: "address", ty: .Ref("Address"), optional: false },
+                    Field { key: "ref", ty: .Union([.Int, .Str]), optional: false },
+                    Field { key: "counts", ty: .Dict(.Int), optional: false },
+                    Field { key: "extra", ty: .Any, optional: false },
+                    Field { key: "type", ty: .Str, optional: false },
+                    Field { key: "class", ty: .Bool, optional: false },
+                    Field { key: "@odd key\"\\", ty: .Str, optional: false },
+                    Field { key: "2fa", ty: .Bool, optional: false },
+                    Field { key: "", ty: .Int, optional: true },
+                    Field { key: "user_id", ty: .Int, optional: false },
+                    Field { key: "userId", ty: .Int, optional: false },
+                    Field { key: "日本", ty: .Str, optional: true },
+                ],
+            },
+            Decl { name: "Address", fields: [Field { key: "zip", ty: .Str, optional: false }] },
+            Decl { name: "Empty", fields: [] },
+        ],
+    }
+}

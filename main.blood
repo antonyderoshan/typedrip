@@ -1,0 +1,6 @@
+/// The `typedrip` command: JSON in, type definitions out.
+namespace typedrip
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("typedrip: not wired up yet\n")?
+}

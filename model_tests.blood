@@ -1,0 +1,14 @@
+/// Tests for the naming helpers.
+namespace typedrip
+
+test "words split on case, digits stay attached" {
+    assert std.text.join(words("userID_v2-x"), "|") == "user|id|v2|x"
+    assert std.text.join(words("HTTPServer"), "|") == "http|server"
+    assert words("日本").is_empty()
+}
+
+test "pascal and snake" {
+    assert pascal("user_id") == "UserId"
+    assert snake("fullName") == "full_name"
+    assert pascal("2fa") == "2fa"
+}
